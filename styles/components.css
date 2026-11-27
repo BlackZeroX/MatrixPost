@@ -1097,3 +1097,30 @@
   from { opacity: 0; transform: scale(0.96); }
   to   { opacity: 1; transform: scale(1); }
 }
+
+/* Input principal de URL */
+.url-input,
+#req-url {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg-input, #030a04);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  padding: 6px 10px;
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.url-input:focus,
+#req-url:focus {
+  border-color: var(--matrix-green);
+  box-shadow: var(--glow-sm);
+}
+
+.url-input::placeholder,
+#req-url::placeholder {
+  color: var(--text-muted);
+}
