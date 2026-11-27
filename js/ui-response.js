@@ -1,8 +1,9 @@
 /**
- * MatrixPost — Visor de Respuestas HTTP (con menú contextual)
+ * MatrixPost — Visor de Respuestas HTTP y Consola de Petición Enviada
  * Autor: Ortega Avila, Miguel Angel
  */
 
+import { matrixPrompt } from './ui-dialogs.js';
 import { getActiveTab, saveState, upsertVariable } from './state.js';
 import {
   escapeHtml,
@@ -16,6 +17,15 @@ import {
 import { showContextMenu } from './ui-context-menu.js';
 
 export function initResponseUI() {
+  const subtabs = document.getElementById('res-subtabs');
+  if (subtabs && !subtabs.querySelector('[data-restab="sent"]')) {
+    const btnSent = document.createElement('button');
+    btnSent.className = 'pane-tab';
+    btnSent.dataset.restab = 'sent';
+    btnSent.innerHTML = 'Enviado <span class="badge" id="badge-res-sent"></span>';
+    subtabs.appendChild(btnSent);
+  }
+
   document.querySelectorAll('#res-subtabs .pane-tab').forEach((btn) => {
     btn.addEventListener('click', () => {
       const tab = getActiveTab();
@@ -29,7 +39,6 @@ export function initResponseUI() {
   document.getElementById('btn-copy-res').addEventListener('click', copyFullResponse);
   document.getElementById('btn-download-res').addEventListener('click', downloadFullResponse);
 
-  // Clic secundario en el panel de respuesta
   document.getElementById('res-content').addEventListener('contextmenu', (e) => {
     const tab = getActiveTab();
     const res = tab?.response;
@@ -43,14 +52,14 @@ export function initResponseUI() {
         { label: 'Copiar selección', onClick: () => copyToClipboard(selectedText) },
         {
           label: 'Guardar selección como variable {{...}}',
-          onClick: () => {
-            const name = prompt('Nombre de la variable (sin llaves):', 'access_token');
+          onClick: async () => {
+            const name = await matrixPrompt('Nombre de la variable (sin llaves):', 'access_token', { title: 'Guardar variable' });
             if (!name || !name.trim()) return;
             const clean = selectedText.replace(/^["']|["']$/g, '');
             upsertVariable(name.trim(), clean);
             showToast(`Variable {{${name.trim()}}} guardada`);
           }
-        },
+        },,
         { separator: true }
       );
     }
@@ -71,6 +80,14 @@ export function initResponseUI() {
         label: 'Ver Headers de respuesta',
         onClick: () => {
           tab.activeResTab = 'headers';
+          saveState();
+          renderResponse();
+        }
+      },
+      {
+        label: 'Inspeccionar petición enviada',
+        onClick: () => {
+          tab.activeResTab = 'sent';
           saveState();
           renderResponse();
         }
@@ -122,6 +139,7 @@ export function renderResponse() {
   const sizeEl = document.getElementById('res-size');
   const badgeHeaders = document.getElementById('badge-res-headers');
   const badgeTests = document.getElementById('badge-res-tests');
+  const badgeSent = document.getElementById('badge-res-sent');
   const content = document.getElementById('res-content');
 
   if (!res) {
@@ -131,6 +149,7 @@ export function renderResponse() {
     sizeEl.textContent = '0 B';
     badgeHeaders.textContent = '';
     badgeTests.textContent = '';
+    if (badgeSent) badgeSent.textContent = '';
     content.innerHTML = '<div class="empty-state">[ SISTEMA LISTO — PRESIONA ENVIAR PARA EJECUTAR LA PETICIÓN ]</div>';
     return;
   }
@@ -142,6 +161,7 @@ export function renderResponse() {
     sizeEl.textContent = '0 B';
     badgeHeaders.textContent = '';
     badgeTests.textContent = '';
+    if (badgeSent) badgeSent.textContent = '';
     content.innerHTML = `<div class="test-result test-fail"><strong>Error de red / ejecución:</strong><br/>${escapeHtml(res.message || 'Error desconocido')}</div>`;
     return;
   }
@@ -160,14 +180,17 @@ export function renderResponse() {
   badgeHeaders.textContent = headerEntries.length ? `(${headerEntries.length})` : '';
 
   const tests = res.testResults || [];
-  if (tests.length) {
-    const passed = tests.filter((t) => t.passed).length;
-    badgeTests.textContent = `(${passed}/${tests.length})`;
-  } else {
-    badgeTests.textContent = '';
-  }
+  badgeTests.textContent = tests.length ? `(${tests.filter((t) => t.passed).length}/${tests.length})` : '';
+  if (badgeSent) badgeSent.textContent = res.sent?.dualAuthWarning ? '!' : '';
 
   content.innerHTML = '';
+
+  if (res.sent?.dualAuthWarning && activeSub !== 'sent') {
+    const warn = document.createElement('div');
+    warn.className = 'test-result test-fail';
+    warn.innerHTML = `<strong>Aviso de autenticación duplicada:</strong> ${escapeHtml(res.sent.dualAuthWarning)}`;
+    content.appendChild(warn);
+  }
 
   if (activeSub === 'pretty') renderPretty(content, res);
   else if (activeSub === 'raw') {
@@ -178,6 +201,44 @@ export function renderResponse() {
   } else if (activeSub === 'preview') renderPreview(content, res);
   else if (activeSub === 'headers') renderHeadersTable(content, headerEntries);
   else if (activeSub === 'tests') renderTestsAndExtractions(content, tests, res.extracted || []);
+  else if (activeSub === 'sent') renderSentRequest(content, res.sent);
+}
+
+function renderSentRequest(container, sent) {
+  if (!sent) {
+    container.innerHTML = '<div class="empty-state">Sin detalles de petición enviada.</div>';
+    return;
+  }
+
+  if (sent.dualAuthWarning) {
+    const warn = document.createElement('div');
+    warn.className = 'test-result test-fail';
+    warn.innerHTML = `<strong>Conflicto detectado:</strong> ${escapeHtml(sent.dualAuthWarning)}`;
+    container.appendChild(warn);
+  }
+
+  const meta = document.createElement('div');
+  meta.className = 'auth-note';
+  meta.innerHTML = `<strong>${escapeHtml(sent.method)}</strong> ${escapeHtml(sent.url)}<br/>Origen de Auth: <strong>${escapeHtml(sent.authSource || 'Ninguna')}</strong>`;
+  container.appendChild(meta);
+
+  const hTitle = document.createElement('div');
+  hTitle.style.margin = '10px 0 4px';
+  hTitle.style.color = 'var(--matrix-green)';
+  hTitle.textContent = 'Headers enviados:';
+  container.appendChild(hTitle);
+  renderHeadersTable(container, Object.entries(sent.headers || {}));
+
+  const bTitle = document.createElement('div');
+  bTitle.style.margin = '10px 0 4px';
+  bTitle.style.color = 'var(--matrix-green)';
+  bTitle.textContent = 'Body enviado:';
+  container.appendChild(bTitle);
+
+  const pre = document.createElement('pre');
+  pre.className = 'res-pre';
+  pre.textContent = sent.bodyText || '(sin body)';
+  container.appendChild(pre);
 }
 
 function renderPretty(container, res) {
@@ -226,7 +287,7 @@ function renderPreview(container, res) {
 
 function renderHeadersTable(container, entries) {
   if (!entries.length) {
-    container.innerHTML = '<div class="empty-state">No se recibieron encabezados visibles.</div>';
+    container.insertAdjacentHTML('beforeend', '<div class="empty-state">No hay encabezados.</div>');
     return;
   }
   const table = document.createElement('table');

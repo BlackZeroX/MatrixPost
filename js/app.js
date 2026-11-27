@@ -4,17 +4,16 @@
  */
 
 import {
-  state,
-  loadState,
-  saveState,
-  getActiveTab,
-  createEmptyRequest,
-  createTabFromRequest,
-  ensureAtLeastOneTab,
-  findNodePath,
-  cloneDeep,
-  runtimeFiles
-} from './state.js';
+  initModals,
+  openImportModal,
+  openExportModal,
+  openSaveRequestModal,
+  openContainerConfigModal,
+  openMoveNodeModal,
+  openCodeModal,
+  exportSingleCollection
+} from './ui-modals.js';
+import { openEnvironmentsModal, populateEnvSelectOptions } from './ui-env-modal.js';
 import { initMatrixRain, showToast, escapeHtml, copyToClipboard } from './utils.js';
 import { executeRequest, cancelActiveRequest, buildPreparedRequest } from './http-client.js';
 import { generateCurlSnippet } from './postman-io.js';
@@ -55,6 +54,13 @@ async function bootstrap() {
   initVarPicker();
   initRequestUI({ onDirty: () => renderTabs() });
   initResponseUI();
+
+  const syncEnvsUI = () => {
+    renderEnvSelect();
+    renderRequestEditor();
+    renderSidebar();
+  };
+
   initSidebar({
     onOpenRequest: openRequestInTab,
     onEditContainerConfig: (node, isCollection) =>
@@ -63,7 +69,9 @@ async function bootstrap() {
     onExportCollection: (col) => exportSingleCollection(col),
     onTabsChanged: () => renderTabs(),
     onOpenImport: openImportFlow,
-    onCopyCurl: (req, collectionId) => copyRequestAsCurl(req, collectionId)
+    onCopyCurl: (req, collectionId) => copyRequestAsCurl(req, collectionId),
+    onEnvChanged: syncEnvsUI,
+    onEditEnvironment: (envId) => openEnvironmentsModal({ initialEnvId: envId, onChanged: syncEnvsUI })
   });
 
   wireTopbar();
@@ -109,6 +117,7 @@ function wireTopbar() {
     state.activeEnvId = e.target.value;
     saveState();
     renderRequestEditor();
+    renderSidebar();
     showToast(state.activeEnvId ? 'Entorno cambiado' : 'Sin entorno activo');
   });
 
@@ -117,6 +126,7 @@ function wireTopbar() {
       onChanged: () => {
         renderEnvSelect();
         renderRequestEditor();
+        renderSidebar();
       }
     });
   });

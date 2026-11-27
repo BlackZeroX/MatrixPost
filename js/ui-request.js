@@ -3,6 +3,7 @@
  * Autor: Ortega Avila, Miguel Angel
  */
 
+import { matrixPrompt } from './ui-dialogs.js';
 import { getActiveTab, saveState, createDefaultAuth, runtimeFiles, getVariablesMap } from './state.js';
 import { parseQueryFromUrl, buildUrlWithParams, interpolateObject, showToast } from './utils.js';
 import { fetchOAuth2Token, generatePkcePair } from './auth-engine.js';
@@ -426,7 +427,8 @@ export function renderAuthForm(container, authObj, onChange, collectionId = null
         const vars = getVariablesMap(collectionId);
         const resolved = interpolateObject(cfg, vars);
         if (resolved.grantType === 'authorization_code') {
-          const code = prompt('Pega el "code" devuelto por el servidor de autorización:');
+          if (resolved.grantType === 'authorization_code') {
+          const code = await matrixPrompt('Pega el "code" devuelto por el servidor de autorización:', '', { title: 'Código OAuth 2.0' });
           if (!code) return;
           resolved.code = code.trim();
         }

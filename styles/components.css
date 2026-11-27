@@ -857,3 +857,159 @@
   padding-left: 6px;
   margin-top: 2px;
 }
+
+/* Gestor de Entornos de 2 columnas y Drag & Drop de grupos */
+.env-manager-layout {
+  display: grid;
+  grid-template-columns: 260px 1fr;
+  gap: 12px;
+  height: 100%;
+  min-height: 0;
+}
+
+.env-tree-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 10px;
+  border-right: 1px solid var(--border-color);
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.env-tree-toolbar {
+  display: flex;
+  gap: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.env-vars-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.env-vars-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.env-vars-title {
+  color: var(--matrix-green);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.env-active-dot {
+  color: var(--matrix-green);
+  text-shadow: var(--glow-sm);
+  font-size: 11px;
+}
+
+.env-drop-target {
+  outline: 1px dashed var(--matrix-green) !important;
+  background: rgba(0, 255, 65, 0.16) !important;
+}
+
+.env-ungrouped-zone {
+  margin-top: 6px;
+  padding: 5px 6px;
+  border: 1px dashed var(--border-color);
+  border-radius: var(--radius);
+}
+
+.env-ungrouped-title {
+  font-size: 10px;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+  padding: 2px 4px;
+}
+
+/* Popups personalizados (Confirm / Prompt / Alert) */
+.dialog-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  background: rgba(0, 6, 1, 0.78);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.dialog-box {
+  width: 100%;
+  max-width: 440px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-panel-solid);
+  border: 1px solid var(--matrix-green);
+  border-radius: var(--radius);
+  box-shadow: var(--glow-md);
+  animation: dialogPop 0.12s ease-out;
+}
+
+.dialog-box.dialog-danger {
+  border-color: var(--danger);
+  box-shadow: 0 0 16px rgba(255, 59, 92, 0.35);
+}
+
+.dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.dialog-title {
+  color: var(--matrix-green);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.dialog-danger .dialog-title {
+  color: var(--danger);
+}
+
+.dialog-body {
+  padding: 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dialog-message {
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.dialog-input {
+  width: 100%;
+}
+
+.dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 9px 12px;
+  border-top: 1px solid var(--border-color);
+}
+
+@keyframes dialogPop {
+  from { opacity: 0; transform: scale(0.96); }
+  to   { opacity: 1; transform: scale(1); }
+}

@@ -31,6 +31,18 @@ async function syncProtectedHeaders(headers) {
   }
 }
 
+function dedupeHeadersCaseInsensitive(headersObj) {
+  const clean = {};
+  const seen = new Map();
+  Object.entries(headersObj || {}).forEach(([k, v]) => {
+    const lk = k.toLowerCase();
+    if (seen.has(lk)) delete clean[seen.get(lk)];
+    seen.set(lk, k);
+    clean[k] = v;
+  });
+  return clean;
+}
+
 /** Prepara URL final, headers, body y auth interpolados */
 export async function buildPreparedRequest(tab) {
   const req = tab.request;
@@ -62,10 +74,12 @@ export async function buildPreparedRequest(tab) {
     }
   });
   const hasHeader = (name) => Object.keys(headers).some((k) => k.toLowerCase() === name.toLowerCase());
+  const manualAuthHeader = hasHeader('authorization');
 
   // 3. Body
   let body = undefined;
   let bodyText = '';
+  let bodyHasCredentials = false;
   const mode = req.body?.mode || 'none';
   const canHaveBody = !['GET', 'HEAD'].includes(method);
 
@@ -73,6 +87,7 @@ export async function buildPreparedRequest(tab) {
     if (mode === 'raw') {
       bodyText = interpolate(req.body.raw || '', vars);
       body = bodyText;
+      bodyHasCredentials = /\b(client_secret|client_assertion)\b/i.test(bodyText);
       if (!hasHeader('content-type')) {
         const mimeMap = {
           json: 'application/json',
@@ -87,7 +102,10 @@ export async function buildPreparedRequest(tab) {
       const usp = new URLSearchParams();
       (req.body.urlencoded || []).forEach((item) => {
         if (item.enabled !== false && item.key) {
-          usp.append(interpolate(item.key, vars), interpolate(item.value ?? '', vars));
+          const k = interpolate(item.key, vars);
+          const v = interpolate(item.value ?? '', vars);
+          if (/^(client_id|client_secret|client_assertion)$/i.test(k.trim())) bodyHasCredentials = true;
+          usp.append(k, v);
         }
       });
       bodyText = usp.toString();
@@ -95,18 +113,26 @@ export async function buildPreparedRequest(tab) {
       if (!hasHeader('content-type')) headers['Content-Type'] = 'application/x-www-form-urlencoded';
     } else if (mode === 'formdata') {
       const fd = new FormData();
+      const previewLines = [];
       const tabFiles = runtimeFiles.get(tab.tabId)?.formdata || {};
       (req.body.formdata || []).forEach((item, idx) => {
         if (item.enabled === false || !item.key) return;
         const k = interpolate(item.key, vars);
+        if (/^(client_id|client_secret|client_assertion)$/i.test(k.trim())) bodyHasCredentials = true;
         if (item.type === 'file') {
           const file = tabFiles[idx];
-          if (file) fd.append(k, file, file.name);
+          if (file) {
+            fd.append(k, file, file.name);
+            previewLines.push(`${k}=[archivo: ${file.name}]`);
+          }
         } else {
-          fd.append(k, interpolate(item.value ?? '', vars));
+          const v = interpolate(item.value ?? '', vars);
+          fd.append(k, v);
+          previewLines.push(`${k}=${v}`);
         }
       });
       body = fd;
+      bodyText = previewLines.join('\n');
     } else if (mode === 'graphql') {
       const query = interpolate(req.body.graphql?.query || '', vars);
       let variables = {};
@@ -121,16 +147,40 @@ export async function buildPreparedRequest(tab) {
       const binFile = runtimeFiles.get(tab.tabId)?.binary;
       if (!binFile) throw new Error('Selecciona un archivo en la pestaña Body (binary).');
       body = binFile;
+      bodyText = `[binario: ${binFile.name} (${binFile.size} B)]`;
       if (!hasHeader('content-type')) headers['Content-Type'] = binFile.type || 'application/octet-stream';
     }
   }
 
-  // 4. Autenticación efectiva (propia o heredada)
+  // 4. Autenticación efectiva (propia o heredada) y deduplicación de headers
+  const isInherited = (req.auth?.type || 'noauth') === 'inherit';
   const rawAuth = resolveEffectiveAuth(tab);
   const auth = interpolateObject(rawAuth, vars);
-  const authApplied = await applyAuth(auth, { url, method, headers, bodyText });
+  const authApplied = await applyAuth(auth, { url, method, headers: { ...headers }, bodyText });
+  const finalHeaders = dedupeHeadersCaseInsensitive(authApplied.headers);
 
-  return { method, url: authApplied.url, headers: authApplied.headers, body, bodyText, auth };
+  const hasFinalAuthHeader = Object.keys(finalHeaders).some((k) => k.toLowerCase() === 'authorization');
+  let authSource = 'Ninguna';
+  if (auth.type !== 'noauth' && auth.type !== 'inherit') {
+    authSource = isInherited ? `Heredada (${auth.type})` : `Pestaña Auth (${auth.type})`;
+  } else if (manualAuthHeader) {
+    authSource = 'Pestaña Headers (manual)';
+  }
+
+  const dualAuthWarning = hasFinalAuthHeader && bodyHasCredentials
+    ? `Se envió header Authorization (${authSource}) y credenciales en el Body al mismo tiempo. Cambia Auth a "No Auth" o quita client_id/client_secret del Body.`
+    : '';
+
+  return {
+    method,
+    url: authApplied.url,
+    headers: finalHeaders,
+    body,
+    bodyText,
+    auth,
+    authSource,
+    dualAuthWarning
+  };
 }
 
 /** Ejecuta la petición, evalúa tests y extrae variables */
@@ -141,10 +191,19 @@ export async function executeRequest(tab) {
   const prepared = await buildPreparedRequest(tab);
   await syncProtectedHeaders(prepared.headers);
 
+  const sent = {
+    method: prepared.method,
+    url: prepared.url,
+    headers: prepared.headers,
+    bodyText: prepared.bodyText,
+    authSource: prepared.authSource,
+    dualAuthWarning: prepared.dualAuthWarning
+  };
+
   const start = performance.now();
   const doFetch = (extraHeaders = {}) => fetch(prepared.url, {
     method: prepared.method,
-    headers: { ...prepared.headers, ...extraHeaders },
+    headers: dedupeHeadersCaseInsensitive({ ...prepared.headers, ...extraHeaders }),
     body: prepared.body,
     credentials: 'omit',
     signal: activeController.signal
@@ -166,6 +225,7 @@ export async function executeRequest(tab) {
           prepared.method,
           `${u.pathname}${u.search}`
         );
+        sent.headers = dedupeHeadersCaseInsensitive({ ...sent.headers, Authorization: digestHeader });
         res = await doFetch({ Authorization: digestHeader });
       }
     }
@@ -205,6 +265,7 @@ export async function executeRequest(tab) {
     text,
     json,
     finalUrl: res.url || prepared.url,
+    sent,
     testResults: [],
     extracted: []
   };

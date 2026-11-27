@@ -1,5 +1,5 @@
 /**
- * MatrixPost — Panel Lateral (Grupos de Colecciones, Subgrupos e Historial)
+ * MatrixPost — Panel Lateral (Colecciones, Grupos de Entornos e Historial)
  * Autor: Ortega Avila, Miguel Angel
  */
 
@@ -11,15 +11,60 @@ import {
   saveState,
   findNodePath,
   getActiveTab,
-  cloneDeep
+  cloneDeep,
+  cloneEnvironment
 } from './state.js';
-import { escapeHtml, showToast, copyToClipboard } from './utils.js';
+import { exportEnvironmentToPostman } from './postman-io.js';
+import { escapeHtml, showToast, copyToClipboard, downloadFile } from './utils.js';
 import { showContextMenu } from './ui-context-menu.js';
+import { matrixConfirm, matrixPrompt } from './ui-dialogs.js';
+import {
+  createEnvGroup,
+  renameEnvGroup,
+  deleteEnvGroup,
+  moveEnvToGroup,
+  moveEnvGroupToParent,
+  isDescendantEnvGroup,
+  getFlatEnvGroups,
+  setEnvDragData,
+  getEnvDragData
+} from './ui-env-modal.js';
 
 let callbacks = {};
 
 export function initSidebar(cbs = {}) {
   callbacks = cbs;
+
+  const tabsBar = document.querySelector('.sidebar-tabs');
+  if (tabsBar && !tabsBar.querySelector('[data-sidebar="environments"]')) {
+    const envTab = document.createElement('button');
+    envTab.className = 'sidebar-tab';
+    envTab.dataset.sidebar = 'environments';
+    envTab.textContent = 'Entornos';
+    tabsBar.insertBefore(envTab, tabsBar.children[1] || null);
+  }
+
+  const toolbar = document.querySelector('.sidebar-toolbar');
+  if (toolbar && !document.getElementById('btn-new-env-grp')) {
+    const btnGrp = document.createElement('button');
+    btnGrp.id = 'btn-new-env-grp';
+    btnGrp.className = 'btn btn-sm btn-primary hidden';
+    btnGrp.title = 'Nuevo grupo de entornos';
+    btnGrp.textContent = '+ Grp';
+    btnGrp.addEventListener('click', async () => {
+      const name = await matrixPrompt('Nombre del grupo de entornos:', '', { title: 'Nuevo grupo de entornos' });
+      if (createEnvGroup(name, '')) callbacks.onEnvChanged?.();
+    });
+
+    const btnEnv = document.createElement('button');
+    btnEnv.id = 'btn-new-env-side';
+    btnEnv.className = 'btn btn-sm hidden';
+    btnEnv.title = 'Nuevo entorno';
+    btnEnv.textContent = '+ Env';
+    btnEnv.addEventListener('click', () => promptNewEnvInGroup(''));
+
+    toolbar.append(btnGrp, btnEnv);
+  }
 
   document.querySelectorAll('.sidebar-tab').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -32,8 +77,10 @@ export function initSidebar(cbs = {}) {
   document.getElementById('sidebar-search').addEventListener('input', () => renderSidebar());
   document.getElementById('btn-new-collection').addEventListener('click', () => promptNewCollection(''));
 
-  document.getElementById('btn-clear-history').addEventListener('click', () => {
-    if (!state.history.length || !confirm('¿Limpiar todo el historial de peticiones?')) return;
+  document.getElementById('btn-clear-history').addEventListener('click', async () => {
+    if (!state.history.length) return;
+    const ok = await matrixConfirm('¿Limpiar todo el historial de peticiones?', { title: 'Limpiar historial', confirmText: 'Limpiar', danger: true });
+    if (!ok) return;
     state.history = [];
     saveState();
     renderSidebar();
@@ -54,6 +101,23 @@ export function initSidebar(cbs = {}) {
       ]);
       return;
     }
+    if (mode === 'environments') {
+      showContextMenu(e, [
+        {
+          label: '+ Nuevo grupo de entornos',
+          onClick: async () => {
+            const name = await matrixPrompt('Nombre del grupo de entornos:', '', { title: 'Nuevo grupo' });
+            if (createEnvGroup(name, '')) callbacks.onEnvChanged?.();
+          }
+        },
+        { label: '+ Nuevo entorno', onClick: () => promptNewEnvInGroup('') },
+        { label: 'Abrir gestor completo de entornos', onClick: () => callbacks.onEditEnvironment?.(state.activeEnvId || '__globals__') },
+        { separator: true },
+        { label: 'Expandir grupos', onClick: () => setAllEnvGroupsExpanded(true) },
+        { label: 'Colapsar grupos', onClick: () => setAllEnvGroupsExpanded(false) }
+      ]);
+      return;
+    }
     showContextMenu(e, [
       { label: '+ Nueva colección', onClick: () => promptNewCollection('') },
       { label: '+ Nuevo grupo de colecciones', onClick: promptNewCollectionGroup },
@@ -67,8 +131,25 @@ export function initSidebar(cbs = {}) {
   renderSidebar();
 }
 
-function promptNewCollection(groupId = '') {
-  const name = prompt('Nombre de la nueva colección:');
+async function promptNewEnvInGroup(groupId = '') {
+  const name = await matrixPrompt('Nombre del nuevo entorno:', 'QA', { title: 'Nuevo entorno' });
+  if (!name || !name.trim()) return;
+  const env = { id: createId('env'), name: name.trim(), groupId, values: [] };
+  state.environments.push(env);
+  state.activeEnvId = env.id;
+  saveState(true);
+  callbacks.onEnvChanged?.();
+  callbacks.onEditEnvironment?.(env.id);
+}
+
+function setAllEnvGroupsExpanded(flag) {
+  state.envGroups.forEach((g) => { g.expanded = flag; });
+  saveState();
+  renderSidebar();
+}
+
+async function promptNewCollection(groupId = '') {
+  const name = await matrixPrompt('Nombre de la nueva colección:', '', { title: 'Nueva colección' });
   if (!name || !name.trim()) return;
   state.collections.push({
     id: createId('col'),
@@ -85,8 +166,8 @@ function promptNewCollection(groupId = '') {
   showToast(`Colección "${name.trim()}" creada`);
 }
 
-function promptNewCollectionGroup() {
-  const name = prompt('Nombre del grupo de colecciones:');
+async function promptNewCollectionGroup() {
+  const name = await matrixPrompt('Nombre del grupo de colecciones:', '', { title: 'Nuevo grupo de colecciones' });
   if (!name || !name.trim()) return;
   state.collectionGroups.push({ id: createId('cgrp'), name: name.trim(), expanded: true });
   saveState(true);
@@ -117,17 +198,288 @@ export function renderSidebar() {
   const container = document.getElementById('sidebar-content');
   const btnNewCol = document.getElementById('btn-new-collection');
   const btnClearHist = document.getElementById('btn-clear-history');
+  const btnNewEnvGrp = document.getElementById('btn-new-env-grp');
+  const btnNewEnv = document.getElementById('btn-new-env-side');
 
   document.querySelectorAll('.sidebar-tab').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.sidebar === mode);
   });
+
   btnNewCol.classList.toggle('hidden', mode !== 'collections');
   btnClearHist.classList.toggle('hidden', mode !== 'history');
+  if (btnNewEnvGrp) btnNewEnvGrp.classList.toggle('hidden', mode !== 'environments');
+  if (btnNewEnv) btnNewEnv.classList.toggle('hidden', mode !== 'environments');
 
   container.innerHTML = '';
   if (mode === 'history') renderHistoryList(container, query);
+  else if (mode === 'environments') renderEnvironmentsSidebar(container, query);
   else renderCollectionsTree(container, query);
 }
+
+/* ---------- Vista Sidebar: Entornos Agrupados ---------- */
+
+function wireSidebarEnvDrop(el, targetGroupId) {
+  el.addEventListener('dragover', (e) => {
+    const drag = getEnvDragData();
+    if (!drag) return;
+    if (drag.kind === 'grp' && isDescendantEnvGroup(drag.id, targetGroupId)) return;
+    e.preventDefault();
+    el.classList.add('env-drop-target');
+  });
+  el.addEventListener('dragleave', () => el.classList.remove('env-drop-target'));
+  el.addEventListener('drop', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    el.classList.remove('env-drop-target');
+    const drag = getEnvDragData();
+    if (!drag) return;
+    const ok = drag.kind === 'env'
+      ? moveEnvToGroup(drag.id, targetGroupId)
+      : moveEnvGroupToParent(drag.id, targetGroupId);
+    setEnvDragData(null);
+    if (ok) callbacks.onEnvChanged?.();
+  });
+}
+
+function envMatchesQuery(env, query) {
+  if (!query) return true;
+  if ((env.name || '').toLowerCase().includes(query)) return true;
+  return (env.values || []).some((v) => (v.key || '').toLowerCase().includes(query));
+}
+
+function envGroupMatchesQuery(grpId, query) {
+  const grp = state.envGroups.find((g) => g.id === grpId);
+  if (!grp) return false;
+  if (grp.name.toLowerCase().includes(query)) return true;
+  if (state.environments.some((e) => e.groupId === grpId && envMatchesQuery(e, query))) return true;
+  return state.envGroups.some((child) => child.parentId === grpId && envGroupMatchesQuery(child.id, query));
+}
+
+function renderEnvironmentsSidebar(container, query) {
+  const globalsRow = document.createElement('div');
+  globalsRow.className = 'tree-row';
+  globalsRow.innerHTML = `
+    <div class="tree-label">
+      <span>🌐</span>
+      <span class="tree-name">Variables Globales (${state.globals.length})</span>
+    </div>
+  `;
+  globalsRow.addEventListener('click', () => callbacks.onEditEnvironment?.('__globals__'));
+  container.appendChild(globalsRow);
+
+  if (!state.environments.length && !state.envGroups.length) {
+    container.insertAdjacentHTML('beforeend', '<div class="empty-state">Sin entornos.<br/>Crea un grupo con "+ Grp" o un entorno con "+ Env".</div>');
+    return;
+  }
+
+  const validGroupIds = new Set(state.envGroups.map((g) => g.id));
+
+  const buildEnvRow = (env) => {
+    const isActive = state.activeEnvId === env.id;
+    const row = document.createElement('div');
+    row.className = `tree-row ${isActive ? 'active' : ''}`;
+    row.draggable = true;
+    row.innerHTML = `
+      <div class="tree-label">
+        <span class="env-active-dot" title="${isActive ? 'Activo' : 'Clic para activar'}">${isActive ? '●' : '○'}</span>
+        <span class="tree-name" title="${escapeHtml(env.name)}">${escapeHtml(env.name)}</span>
+      </div>
+      <div class="tree-actions">
+        <button class="btn btn-xs" data-act="edit" title="Editar variables">Edit</button>
+        <button class="btn btn-xs" data-act="clone" title="Clonar entorno">Clon</button>
+      </div>
+    `;
+
+    row.addEventListener('click', async (e) => {
+      const act = e.target.closest('button')?.dataset.act;
+      if (act === 'edit') { e.stopPropagation(); callbacks.onEditEnvironment?.(env.id); return; }
+      if (act === 'clone') {
+        e.stopPropagation();
+        const name = await matrixPrompt('Nombre para el entorno clonado:', `${env.name} - Copia`, { title: 'Clonar entorno' });
+        if (!name || !name.trim()) return;
+        const cloned = cloneEnvironment(env.id, name.trim());
+        if (cloned) { callbacks.onEnvChanged?.(); showToast(`Entorno "${cloned.name}" clonado`); }
+        return;
+      }
+      state.activeEnvId = isActive ? '' : env.id;
+      saveState(true);
+      callbacks.onEnvChanged?.();
+      showToast(state.activeEnvId ? `Entorno "${env.name}" activado` : 'Sin entorno activo');
+    });
+
+    row.addEventListener('dblclick', () => callbacks.onEditEnvironment?.(env.id));
+    row.addEventListener('dragstart', (e) => {
+      setEnvDragData({ kind: 'env', id: env.id });
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', env.id);
+    });
+    row.addEventListener('dragend', () => setEnvDragData(null));
+
+    row.addEventListener('contextmenu', (e) => {
+      const moveItems = getFlatEnvGroups().map(({ group, path }) => ({
+        label: `Mover a: ${path}`,
+        disabled: env.groupId === group.id,
+        onClick: () => { if (moveEnvToGroup(env.id, group.id)) callbacks.onEnvChanged?.(); }
+      }));
+
+      showContextMenu(e, [
+        {
+          label: isActive ? 'Desactivar entorno' : 'Activar entorno',
+          onClick: () => { state.activeEnvId = isActive ? '' : env.id; saveState(true); callbacks.onEnvChanged?.(); }
+        },
+        { label: 'Editar variables', onClick: () => callbacks.onEditEnvironment?.(env.id) },
+        {
+          label: 'Clonar entorno',
+          onClick: async () => {
+            const name = await matrixPrompt('Nombre para el clon:', `${env.name} - Copia`, { title: 'Clonar entorno' });
+            if (!name || !name.trim()) return;
+            const cloned = cloneEnvironment(env.id, name.trim());
+            if (cloned) callbacks.onEnvChanged?.();
+          }
+        },
+        {
+          label: 'Renombrar',
+          onClick: async () => {
+            const name = await matrixPrompt('Nuevo nombre del entorno:', env.name, { title: 'Renombrar entorno' });
+            if (!name || !name.trim()) return;
+            env.name = name.trim();
+            saveState(true);
+            callbacks.onEnvChanged?.();
+          }
+        },
+        {
+          label: 'Exportar Postman JSON',
+          onClick: () => {
+            const doc = exportEnvironmentToPostman(env);
+            const safe = (env.name || 'environment').replace(/[^\w-]+/g, '_');
+            downloadFile(`${safe}.postman_environment.json`, JSON.stringify(doc, null, 2));
+            showToast(`Entorno "${env.name}" exportado`);
+          }
+        },
+        ...(moveItems.length || env.groupId ? [{ separator: true }] : []),
+        ...moveItems,
+        ...(env.groupId ? [{ label: 'Sacar del grupo', onClick: () => { if (moveEnvToGroup(env.id, '')) callbacks.onEnvChanged?.(); } }] : []),
+        { separator: true },
+        {
+          label: 'Eliminar entorno',
+          danger: true,
+          onClick: async () => {
+            const ok = await matrixConfirm(`¿Eliminar el entorno "${env.name}"?`, { title: 'Eliminar entorno', danger: true });
+            if (!ok) return;
+            state.environments = state.environments.filter((x) => x.id !== env.id);
+            if (state.activeEnvId === env.id) state.activeEnvId = '';
+            saveState(true);
+            callbacks.onEnvChanged?.();
+          }
+        }
+      ]);
+    });
+    return row;
+  };
+
+  const renderGroupBranch = (parentEl, parentId, isRoot) => {
+    const groups = state.envGroups.filter((g) =>
+      parentId ? g.parentId === parentId : (!g.parentId || !validGroupIds.has(g.parentId))
+    );
+
+    groups.forEach((grp) => {
+      if (query && !envGroupMatchesQuery(grp.id, query)) return;
+      const isExpanded = query ? true : grp.expanded !== false;
+      const envs = state.environments.filter((e) => e.groupId === grp.id && envMatchesQuery(e, query));
+
+      const block = document.createElement('div');
+      block.className = isRoot ? 'col-group-block' : 'tree-group';
+
+      const head = document.createElement('div');
+      head.className = isRoot ? 'col-group-header' : 'tree-row';
+      head.draggable = true;
+      head.innerHTML = isRoot
+        ? `
+          <span class="tree-name">${isExpanded ? '▾' : '▸'} [${escapeHtml(grp.name)}] (${envs.length})</span>
+          <div class="tree-actions" style="display:inline-flex">
+            <button class="btn btn-xs" data-act="add-env" title="Nuevo entorno aquí">+</button>
+          </div>
+        `
+        : `
+          <div class="tree-label">
+            <span>${isExpanded ? '▾' : '▸'}</span>
+            <span class="tree-name" title="${escapeHtml(grp.name)}">📁 ${escapeHtml(grp.name)} (${envs.length})</span>
+          </div>
+          <div class="tree-actions">
+            <button class="btn btn-xs" data-act="add-env" title="Nuevo entorno aquí">+</button>
+          </div>
+        `;
+
+      head.addEventListener('click', (e) => {
+        if (e.target.closest('[data-act="add-env"]')) {
+          e.stopPropagation();
+          promptNewEnvInGroup(grp.id);
+          return;
+        }
+        grp.expanded = !isExpanded;
+        saveState();
+        renderSidebar();
+      });
+
+      head.addEventListener('dragstart', (e) => {
+        setEnvDragData({ kind: 'grp', id: grp.id });
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', grp.id);
+      });
+      head.addEventListener('dragend', () => setEnvDragData(null));
+      wireSidebarEnvDrop(head, grp.id);
+
+      head.addEventListener('contextmenu', (e) => {
+        showContextMenu(e, [
+          { label: '+ Nuevo entorno en este grupo', onClick: () => promptNewEnvInGroup(grp.id) },
+          {
+            label: '+ Nuevo subgrupo',
+            onClick: async () => {
+              const name = await matrixPrompt('Nombre del subgrupo:', '', { title: 'Nuevo subgrupo' });
+              if (createEnvGroup(name, grp.id)) { grp.expanded = true; callbacks.onEnvChanged?.(); }
+            }
+          },
+          { separator: true },
+          { label: 'Renombrar grupo', onClick: async () => { if (await renameEnvGroup(grp.id)) callbacks.onEnvChanged?.(); } },
+          ...(grp.parentId ? [{ label: 'Mover al nivel raíz', onClick: () => { if (moveEnvGroupToParent(grp.id, '')) callbacks.onEnvChanged?.(); } }] : []),
+          { separator: true },
+          { label: 'Eliminar grupo', danger: true, onClick: async () => { if (await deleteEnvGroup(grp.id)) callbacks.onEnvChanged?.(); } }
+        ]);
+      });
+
+      block.appendChild(head);
+      if (isExpanded) {
+        const body = document.createElement('div');
+        body.className = isRoot ? 'col-group-body' : 'tree-children';
+        renderGroupBranch(body, grp.id, false);
+        envs.forEach((env) => body.appendChild(buildEnvRow(env)));
+        if (!body.children.length) {
+          body.innerHTML = '<div class="empty-state" style="padding:6px">Arrastra un entorno aquí.</div>';
+        }
+        wireSidebarEnvDrop(body, grp.id);
+        block.appendChild(body);
+      }
+      parentEl.appendChild(block);
+    });
+  };
+
+  renderGroupBranch(container, '', true);
+
+  const ungrouped = state.environments.filter((e) => (!e.groupId || !validGroupIds.has(e.groupId)) && envMatchesQuery(e, query));
+  const zone = document.createElement('div');
+  zone.className = 'env-ungrouped-zone';
+  zone.innerHTML = '<div class="env-ungrouped-title">Sin grupo</div>';
+  wireSidebarEnvDrop(zone, '');
+
+  if (!ungrouped.length) {
+    zone.insertAdjacentHTML('beforeend', '<div class="empty-state" style="padding:6px">Ninguno</div>');
+  } else {
+    ungrouped.forEach((env) => zone.appendChild(buildEnvRow(env)));
+  }
+  container.appendChild(zone);
+}
+
+/* ---------- Vista Sidebar: Colecciones ---------- */
 
 function renderCollectionsTree(container, query) {
   if (!state.collections.length && !state.collectionGroups.length) {
@@ -139,7 +491,6 @@ function renderCollectionsTree(container, query) {
   const validGroupIds = new Set(state.collectionGroups.map((g) => g.id));
   let renderedCount = 0;
 
-  // 1. Grupos de colecciones
   state.collectionGroups.forEach((grp) => {
     const colsInGrp = state.collections.filter((c) => c.groupId === grp.id);
     const matching = query ? colsInGrp.filter((c) => nodeMatchesQuery(c, query)) : colsInGrp;
@@ -175,8 +526,8 @@ function renderCollectionsTree(container, query) {
         { label: '+ Nueva colección en este grupo', onClick: () => promptNewCollection(grp.id) },
         {
           label: 'Renombrar grupo',
-          onClick: () => {
-            const name = prompt('Nuevo nombre del grupo:', grp.name);
+          onClick: async () => {
+            const name = await matrixPrompt('Nuevo nombre del grupo:', grp.name, { title: 'Renombrar grupo' });
             if (!name || !name.trim()) return;
             grp.name = name.trim();
             saveState(true);
@@ -187,8 +538,9 @@ function renderCollectionsTree(container, query) {
         {
           label: 'Eliminar grupo (mantiene colecciones)',
           danger: true,
-          onClick: () => {
-            if (!confirm(`¿Eliminar el grupo "${grp.name}"?`)) return;
+          onClick: async () => {
+            const ok = await matrixConfirm(`¿Eliminar el grupo "${grp.name}"?\nLas colecciones se conservarán fuera del grupo.`, { title: 'Eliminar grupo', danger: true });
+            if (!ok) return;
             state.collectionGroups = state.collectionGroups.filter((g) => g.id !== grp.id);
             state.collections.forEach((c) => { if (c.groupId === grp.id) c.groupId = ''; });
             saveState(true);
@@ -212,7 +564,6 @@ function renderCollectionsTree(container, query) {
     container.appendChild(block);
   });
 
-  // 2. Colecciones sin grupo
   state.collections
     .filter((c) => !c.groupId || !validGroupIds.has(c.groupId))
     .forEach((col) => {
@@ -399,9 +750,9 @@ function renderItems(parentEl, items, collectionId, query, activeReqId) {
   });
 }
 
-function handleContainerAction(act, containerNode, collectionId) {
+async function handleContainerAction(act, containerNode, collectionId) {
   if (act === 'add-req') {
-    const name = prompt('Nombre de la petición:', 'Nueva Petición');
+    const name = await matrixPrompt('Nombre de la petición:', 'Nueva Petición', { title: 'Nueva petición' });
     if (!name || !name.trim()) return;
     const req = createEmptyRequest({ name: name.trim(), auth: createDefaultAuth('inherit') });
     containerNode.items = containerNode.items || [];
@@ -411,7 +762,7 @@ function handleContainerAction(act, containerNode, collectionId) {
     renderSidebar();
     callbacks.onOpenRequest?.(req, { collectionId, requestId: req.id });
   } else if (act === 'add-fld') {
-    const name = prompt('Nombre del subgrupo:', 'Nuevo Subgrupo');
+    const name = await matrixPrompt('Nombre del subgrupo:', 'Nuevo Subgrupo', { title: 'Nuevo subgrupo' });
     if (!name || !name.trim()) return;
     containerNode.items = containerNode.items || [];
     containerNode.items.push({
@@ -426,7 +777,7 @@ function handleContainerAction(act, containerNode, collectionId) {
     saveState();
     renderSidebar();
   } else if (act === 'rename') {
-    const name = prompt('Nuevo nombre:', containerNode.name);
+    const name = await matrixPrompt('Nuevo nombre:', containerNode.name, { title: 'Renombrar' });
     if (!name || !name.trim()) return;
     containerNode.name = name.trim();
     saveState();
@@ -446,7 +797,8 @@ function handleContainerAction(act, containerNode, collectionId) {
   } else if (act === 'export') {
     callbacks.onExportCollection?.(containerNode);
   } else if (act === 'delete') {
-    if (!confirm(`¿Eliminar "${containerNode.name}" y todo su contenido?`)) return;
+    const ok = await matrixConfirm(`¿Eliminar "${containerNode.name}" y todo su contenido?`, { title: 'Eliminar elemento', danger: true });
+    if (!ok) return;
     const found = findNodePath(containerNode.id);
     if (found) {
       const idx = found.list.findIndex((n) => n.id === containerNode.id);
@@ -458,12 +810,12 @@ function handleContainerAction(act, containerNode, collectionId) {
   }
 }
 
-function handleRequestAction(act, item, collectionId) {
+async function handleRequestAction(act, item, collectionId) {
   const found = findNodePath(item.id);
   if (!found) return;
 
   if (act === 'rename') {
-    const name = prompt('Nuevo nombre:', item.name);
+    const name = await matrixPrompt('Nuevo nombre de la petición:', item.name, { title: 'Renombrar petición' });
     if (!name || !name.trim()) return;
     item.name = name.trim();
     state.tabs.forEach((t) => {
@@ -481,7 +833,8 @@ function handleRequestAction(act, item, collectionId) {
     renderSidebar();
     callbacks.onOpenRequest?.(copy, { collectionId, requestId: copy.id });
   } else if (act === 'delete') {
-    if (!confirm(`¿Eliminar la petición "${item.name}"?`)) return;
+    const ok = await matrixConfirm(`¿Eliminar la petición "${item.name}"?`, { title: 'Eliminar petición', danger: true });
+    if (!ok) return;
     found.list.splice(found.index, 1);
     saveState();
     renderSidebar();
