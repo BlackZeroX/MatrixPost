@@ -1,0 +1,289 @@
+/**
+ * MatrixPost — Layout y Estructura de Paneles
+ * Autor: Ortega Avila, Miguel Angel
+ */
+
+.app-shell {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+}
+
+/* Barra superior */
+.topbar {
+  height: 46px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 14px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border-color);
+  box-shadow: var(--glow-sm);
+}
+
+.topbar-left {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+}
+
+.brand-logo {
+  color: var(--matrix-green);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+  text-shadow: var(--glow-md);
+  white-space: nowrap;
+}
+
+.brand-author {
+  color: var(--text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+
+.env-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 10px;
+  margin-left: 4px;
+  border-left: 1px solid var(--border-color);
+}
+
+/* Espacio de trabajo */
+.workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+/* Panel lateral */
+.sidebar {
+  width: 280px;
+  min-width: 190px;
+  max-width: 520px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-panel);
+  border-right: 1px solid var(--border-color);
+}
+
+.sidebar-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.sidebar-tab {
+  flex: 1;
+  padding: 9px 8px;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.sidebar-tab:hover {
+  background: var(--bg-hover);
+  color: var(--matrix-bright);
+}
+
+.sidebar-tab.active {
+  color: var(--matrix-green);
+  border-bottom-color: var(--matrix-green);
+  background: var(--bg-active);
+}
+
+.sidebar-toolbar {
+  display: flex;
+  gap: 6px;
+  padding: 8px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.sidebar-content {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+}
+
+/* Resizers */
+.resizer-v {
+  width: 5px;
+  cursor: col-resize;
+  background: transparent;
+  transition: background 0.15s;
+  flex-shrink: 0;
+}
+
+.resizer-h {
+  height: 5px;
+  cursor: row-resize;
+  background: var(--border-color);
+  transition: background 0.15s;
+  flex-shrink: 0;
+}
+
+.resizer-v:hover,
+.resizer-h:hover,
+.resizer-v.dragging,
+.resizer-h.dragging {
+  background: var(--matrix-green);
+  box-shadow: var(--glow-sm);
+}
+
+/* Panel principal */
+.main-panel {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-panel);
+}
+
+/* Barra de pestañas de peticiones */
+.req-tabs-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px 0;
+  background: var(--bg-void);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.req-tabs-list {
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  overflow-x: auto;
+  min-width: 0;
+}
+
+/* Barra de URL */
+.url-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-panel-solid);
+}
+
+.method-select {
+  width: 112px;
+  flex-shrink: 0;
+  font-weight: 700;
+}
+
+.url-input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* División vertical Request / Response */
+.editor-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.req-pane {
+  height: 48%;
+  min-height: 150px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.res-pane {
+  flex: 1;
+  min-height: 140px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: rgba(3, 9, 4, 0.94);
+}
+
+.pane-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-panel-solid);
+  flex-shrink: 0;
+  overflow-x: auto;
+}
+
+.pane-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px;
+}
+
+.tab-panel {
+  display: none;
+  height: 100%;
+}
+
+.tab-panel.active {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Cabecera y contenido de respuesta */
+.res-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-right: 10px;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-panel-solid);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.res-header .pane-tabs {
+  border-bottom: none;
+}
+
+.res-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0;
+}
+
+.res-content {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+}

@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "MatrixPost — API Client",
+  "version": "1.0.0",
+  "author": "Ortega Avila, Miguel Angel",
+  "description": "Cliente REST estilo Postman con estética Matrix, colecciones, entornos, OAuth2 e importación/exportación Postman JSON v2.1.",
+  "permissions": [
+    "storage",
+    "unlimitedStorage"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Abrir MatrixPost"
+  }
+}
