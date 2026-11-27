@@ -1,9 +1,11 @@
 /**
- * MatrixPost — Estado Global y Persistencia
+ * MatrixPost — Estado Global, Persistencia y Respaldo Automático
  * Autor: Ortega Avila, Miguel Angel
  */
 
 const STORAGE_KEY = 'matrixpost_state_v1';
+const BACKUP_KEY = 'matrixpost_state_v1_backup';
+let storageReady = false;
 
 export function createId(prefix = 'id') {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -132,18 +134,34 @@ export function ensureAtLeastOneTab() {
   }
 }
 
+function hasUserData(obj) {
+  return Boolean(
+    obj && (
+      (obj.collections && obj.collections.length) ||
+      (obj.collectionGroups && obj.collectionGroups.length) ||
+      (obj.environments && obj.environments.length) ||
+      (obj.envGroups && obj.envGroups.length) ||
+      (obj.globals && obj.globals.length)
+    )
+  );
+}
+
 export async function loadState() {
   let saved = null;
   try {
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-      const res = await chrome.storage.local.get(STORAGE_KEY);
-      saved = res[STORAGE_KEY] || null;
+      const res = await chrome.storage.local.get([STORAGE_KEY, BACKUP_KEY]);
+      saved = hasUserData(res[STORAGE_KEY])
+        ? res[STORAGE_KEY]
+        : (res[BACKUP_KEY] || res[STORAGE_KEY] || null);
     } else {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(BACKUP_KEY);
       saved = raw ? JSON.parse(raw) : null;
     }
+    storageReady = true;
   } catch (err) {
-    console.error('Error cargando estado:', err);
+    storageReady = false;
+    console.error('Error cargando estado (guardado bloqueado para proteger datos):', err);
   }
 
   if (saved) {
@@ -164,6 +182,8 @@ export async function loadState() {
 
 let saveTimer = null;
 export function saveState(immediate = false) {
+  if (!storageReady) return;
+
   const persist = async () => {
     const payload = {
       collections: state.collections,
@@ -179,9 +199,13 @@ export function saveState(immediate = false) {
     };
     try {
       if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-        await chrome.storage.local.set({ [STORAGE_KEY]: payload });
+        const toWrite = { [STORAGE_KEY]: payload };
+        if (hasUserData(payload)) toWrite[BACKUP_KEY] = payload;
+        await chrome.storage.local.set(toWrite);
       } else {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+        const str = JSON.stringify(payload);
+        localStorage.setItem(STORAGE_KEY, str);
+        if (hasUserData(payload)) localStorage.setItem(BACKUP_KEY, str);
       }
     } catch (err) {
       console.error('Error guardando estado:', err);
@@ -253,7 +277,6 @@ export function moveNodeToTarget(nodeId, targetContainerId) {
   dst.node.items.push(src.node);
   dst.node.expanded = true;
 
-  // Actualizar collectionId de pestañas abiertas si cambió de colección
   const newColId = dst.collection.id;
   const syncTabs = (n) => {
     if (n.type === 'request') {

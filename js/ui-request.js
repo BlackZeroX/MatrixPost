@@ -3,11 +3,11 @@
  * Autor: Ortega Avila, Miguel Angel
  */
 
-import { matrixPrompt } from './ui-dialogs.js';
 import { getActiveTab, saveState, createDefaultAuth, runtimeFiles, getVariablesMap } from './state.js';
 import { parseQueryFromUrl, buildUrlWithParams, interpolateObject, showToast } from './utils.js';
 import { fetchOAuth2Token, generatePkcePair } from './auth-engine.js';
 import { openVarPicker, updateVarHint } from './ui-var-picker.js';
+import { matrixPrompt } from './ui-dialogs.js';
 
 let onDirtyCb = () => {};
 let urlPreviewEl = null;
@@ -117,7 +117,6 @@ export function initRequestUI({ onDirty } = {}) {
   const authSelect = document.getElementById('auth-type');
   const rawLangEl = document.getElementById('raw-lang');
 
-  // Inyectar contenedor de preview debajo de la barra de URL
   const urlBar = document.querySelector('.url-bar');
   if (urlBar && !document.getElementById('url-var-preview')) {
     urlPreviewEl = document.createElement('div');
@@ -427,8 +426,11 @@ export function renderAuthForm(container, authObj, onChange, collectionId = null
         const vars = getVariablesMap(collectionId);
         const resolved = interpolateObject(cfg, vars);
         if (resolved.grantType === 'authorization_code') {
-          if (resolved.grantType === 'authorization_code') {
-          const code = await matrixPrompt('Pega el "code" devuelto por el servidor de autorización:', '', { title: 'Código OAuth 2.0' });
+          const code = await matrixPrompt(
+            'Pega el "code" devuelto por el servidor de autorización:',
+            '',
+            { title: 'Código OAuth 2.0' }
+          );
           if (!code) return;
           resolved.code = code.trim();
         }

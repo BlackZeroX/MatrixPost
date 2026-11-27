@@ -3,7 +3,6 @@
  * Autor: Ortega Avila, Miguel Angel
  */
 
-import { matrixPrompt } from './ui-dialogs.js';
 import { getActiveTab, saveState, upsertVariable } from './state.js';
 import {
   escapeHtml,
@@ -15,6 +14,7 @@ import {
   showToast
 } from './utils.js';
 import { showContextMenu } from './ui-context-menu.js';
+import { matrixPrompt } from './ui-dialogs.js';
 
 export function initResponseUI() {
   const subtabs = document.getElementById('res-subtabs');
@@ -53,13 +53,17 @@ export function initResponseUI() {
         {
           label: 'Guardar selección como variable {{...}}',
           onClick: async () => {
-            const name = await matrixPrompt('Nombre de la variable (sin llaves):', 'access_token', { title: 'Guardar variable' });
+            const name = await matrixPrompt(
+              'Nombre de la variable (sin llaves):',
+              'access_token',
+              { title: 'Guardar variable' }
+            );
             if (!name || !name.trim()) return;
             const clean = selectedText.replace(/^["']|["']$/g, '');
             upsertVariable(name.trim(), clean);
             showToast(`Variable {{${name.trim()}}} guardada`);
           }
-        },,
+        },
         { separator: true }
       );
     }

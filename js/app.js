@@ -4,16 +4,17 @@
  */
 
 import {
-  initModals,
-  openImportModal,
-  openExportModal,
-  openSaveRequestModal,
-  openContainerConfigModal,
-  openMoveNodeModal,
-  openCodeModal,
-  exportSingleCollection
-} from './ui-modals.js';
-import { openEnvironmentsModal, populateEnvSelectOptions } from './ui-env-modal.js';
+  state,
+  loadState,
+  saveState,
+  getActiveTab,
+  createEmptyRequest,
+  createTabFromRequest,
+  ensureAtLeastOneTab,
+  findNodePath,
+  cloneDeep,
+  runtimeFiles
+} from './state.js';
 import { initMatrixRain, showToast, escapeHtml, copyToClipboard } from './utils.js';
 import { executeRequest, cancelActiveRequest, buildPreparedRequest } from './http-client.js';
 import { generateCurlSnippet } from './postman-io.js';
@@ -26,16 +27,21 @@ import {
   initModals,
   openImportModal,
   openExportModal,
-  openEnvironmentsModal,
   openSaveRequestModal,
   openContainerConfigModal,
   openMoveNodeModal,
   openCodeModal,
-  exportSingleCollection,
-  populateEnvSelectOptions
+  exportSingleCollection
 } from './ui-modals.js';
+import { openEnvironmentsModal, populateEnvSelectOptions } from './ui-env-modal.js';
 
 let isSending = false;
+
+function syncEnvsUI() {
+  renderEnvSelect();
+  renderRequestEditor();
+  renderSidebar();
+}
 
 async function bootstrap() {
   await loadState();
@@ -54,13 +60,6 @@ async function bootstrap() {
   initVarPicker();
   initRequestUI({ onDirty: () => renderTabs() });
   initResponseUI();
-
-  const syncEnvsUI = () => {
-    renderEnvSelect();
-    renderRequestEditor();
-    renderSidebar();
-  };
-
   initSidebar({
     onOpenRequest: openRequestInTab,
     onEditContainerConfig: (node, isCollection) =>
@@ -85,11 +84,7 @@ async function bootstrap() {
 
 function openImportFlow() {
   openImportModal({
-    onImported: () => {
-      renderEnvSelect();
-      renderSidebar();
-      renderRequestEditor();
-    },
+    onImported: syncEnvsUI,
     onImportCurl: (req) => openRequestInTab(req, { forceNewTab: true })
   });
 }
@@ -122,13 +117,7 @@ function wireTopbar() {
   });
 
   document.getElementById('btn-manage-envs').addEventListener('click', () => {
-    openEnvironmentsModal({
-      onChanged: () => {
-        renderEnvSelect();
-        renderRequestEditor();
-        renderSidebar();
-      }
-    });
+    openEnvironmentsModal({ onChanged: syncEnvsUI });
   });
 }
 
