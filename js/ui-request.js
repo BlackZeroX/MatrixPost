@@ -322,6 +322,17 @@ export function renderAuthForm(container, authObj, onChange, collectionId = null
   authObj[type] = { ...createDefaultAuth(type)[type], ...(authObj[type] || {}) };
   const cfg = authObj[type];
 
+  // Normalizar claves heredadas o importadas de Postman en OAuth 2.0
+  if (type === 'oauth2') {
+    if (!cfg.tokenUrl && cfg.accessTokenUrl) cfg.tokenUrl = cfg.accessTokenUrl;
+    if (!cfg.grantType && cfg.grant_type) cfg.grantType = cfg.grant_type;
+    if (!cfg.clientId && cfg.client_id) cfg.clientId = cfg.client_id;
+    if (!cfg.clientSecret && cfg.client_secret) cfg.clientSecret = cfg.client_secret;
+    if (!cfg.clientAuth && cfg.client_authentication) cfg.clientAuth = cfg.client_authentication;
+    if (/basic|header/i.test(String(cfg.clientAuth || ''))) cfg.clientAuth = 'header';
+    else cfg.clientAuth = 'body';
+  }
+
   schema.forEach((field) => {
     const row = document.createElement('div');
     row.className = 'auth-row';
@@ -337,7 +348,9 @@ export function renderAuthForm(container, authObj, onChange, collectionId = null
         o.textContent = opt;
         input.appendChild(o);
       });
-      input.value = cfg[field.key] ?? field.options[0];
+      const validVal = field.options.includes(cfg[field.key]) ? cfg[field.key] : field.options[0];
+      cfg[field.key] = validVal;
+      input.value = validVal;
       input.addEventListener('change', () => { cfg[field.key] = input.value; onChange(); });
       row.append(label, input);
       container.appendChild(row);
@@ -419,11 +432,13 @@ export function renderAuthForm(container, authObj, onChange, collectionId = null
     actions.className = 'auth-actions';
 
     const btnFetch = document.createElement('button');
+    btnFetch.type = 'button';
     btnFetch.className = 'btn btn-sm btn-primary';
     btnFetch.textContent = 'Obtener Nuevo Access Token';
     btnFetch.addEventListener('click', async () => {
       try {
-        const vars = getVariablesMap(collectionId);
+        const activeColId = collectionId ?? getActiveTab()?.collectionId ?? null;
+        const vars = getVariablesMap(activeColId);
         const resolved = interpolateObject(cfg, vars);
         if (resolved.grantType === 'authorization_code') {
           const code = await matrixPrompt(
@@ -440,7 +455,7 @@ export function renderAuthForm(container, authObj, onChange, collectionId = null
         cfg.accessToken = data.access_token;
         if (data.refresh_token) cfg.refreshToken = data.refresh_token;
         onChange();
-        renderAuthForm(container, authObj, onChange, collectionId);
+        renderAuthForm(container, authObj, onChange, activeColId);
         showToast('Token OAuth 2.0 obtenido y aplicado');
       } catch (err) {
         showToast(err.message, 'error');
@@ -451,10 +466,12 @@ export function renderAuthForm(container, authObj, onChange, collectionId = null
     });
 
     const btnAuthorize = document.createElement('button');
+    btnAuthorize.type = 'button';
     btnAuthorize.className = 'btn btn-sm';
     btnAuthorize.textContent = 'Abrir Auth URL (PKCE)';
     btnAuthorize.addEventListener('click', async () => {
-      const vars = getVariablesMap(collectionId);
+      const activeColId = collectionId ?? getActiveTab()?.collectionId ?? null;
+      const vars = getVariablesMap(activeColId);
       const resolved = interpolateObject(cfg, vars);
       if (!resolved.authUrl) return showToast('Define primero la Auth URL', 'warn');
       const u = new URL(resolved.authUrl);
