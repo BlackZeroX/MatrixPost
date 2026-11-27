@@ -1,5 +1,5 @@
 /**
- * MatrixPost — Modales (Import/Export, Entornos, Guardar, Auth Contenedor, Código)
+ * MatrixPost — Modales Redimensionables (Import/Export, Entornos+Grupos, Clonar, Mover, Código)
  * Autor: Ortega Avila, Miguel Angel
  */
 
@@ -8,7 +8,10 @@ import {
   createId,
   createDefaultAuth,
   saveState,
-  cloneDeep
+  cloneDeep,
+  cloneEnvironment,
+  isDescendantNode,
+  moveNodeToTarget
 } from './state.js';
 import {
   detectAndImportPostmanJson,
@@ -39,20 +42,56 @@ const AUTH_OPTIONS = [
   ['asap', 'ASAP (Atlassian)']
 ];
 
+const modalSizes = {};
+let activeSizeKey = null;
+let btnMaximize = null;
+
 export function initModals() {
   const overlay = document.getElementById('modal-overlay');
-  document.getElementById('btn-modal-close').addEventListener('click', closeModal);
+  const dialog = overlay.querySelector('.modal-dialog');
+  const closeBtn = document.getElementById('btn-modal-close');
+
+  if (!document.getElementById('btn-modal-max')) {
+    const actions = document.createElement('div');
+    actions.className = 'modal-header-actions';
+    btnMaximize = document.createElement('button');
+    btnMaximize.id = 'btn-modal-max';
+    btnMaximize.type = 'button';
+    btnMaximize.className = 'btn btn-xs';
+    btnMaximize.title = 'Maximizar / Restaurar tamaño';
+    btnMaximize.textContent = '⤢';
+    btnMaximize.addEventListener('click', () => {
+      dialog.classList.toggle('modal-maximized');
+      btnMaximize.textContent = dialog.classList.contains('modal-maximized') ? '⤡' : '⤢';
+    });
+    closeBtn.parentNode.insertBefore(actions, closeBtn);
+    actions.append(btnMaximize, closeBtn);
+  }
+
+  closeBtn.addEventListener('click', closeModal);
   overlay.addEventListener('click', (e) => { if (e.target === overlay) closeModal(); });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !overlay.classList.contains('hidden')) closeModal();
   });
 }
 
-export function openModal(title, renderBody, footerButtons = []) {
+export function openModal(title, renderBody, footerButtons = [], options = {}) {
   const overlay = document.getElementById('modal-overlay');
+  const dialog = overlay.querySelector('.modal-dialog');
   const titleEl = document.getElementById('modal-title');
   const bodyEl = document.getElementById('modal-body');
   const footerEl = document.getElementById('modal-footer');
+
+  const resizable = options.resizable !== false;
+  activeSizeKey = options.sizeKey || null;
+
+  dialog.classList.toggle('modal-resizable', resizable);
+  dialog.classList.remove('modal-maximized');
+  if (btnMaximize) btnMaximize.textContent = '⤢';
+
+  const saved = activeSizeKey ? modalSizes[activeSizeKey] : null;
+  dialog.style.width = saved?.width || options.width || '680px';
+  dialog.style.height = saved?.height || options.height || 'auto';
 
   titleEl.textContent = title;
   bodyEl.innerHTML = '';
@@ -71,7 +110,15 @@ export function openModal(title, renderBody, footerButtons = []) {
 }
 
 export function closeModal() {
-  document.getElementById('modal-overlay').classList.add('hidden');
+  const overlay = document.getElementById('modal-overlay');
+  const dialog = overlay.querySelector('.modal-dialog');
+  if (activeSizeKey && !dialog.classList.contains('modal-maximized')) {
+    const rect = dialog.getBoundingClientRect();
+    if (rect.width > 100 && rect.height > 100) {
+      modalSizes[activeSizeKey] = { width: `${Math.round(rect.width)}px`, height: `${Math.round(rect.height)}px` };
+    }
+  }
+  overlay.classList.add('hidden');
 }
 
 /* ---------- Modal: Importar Postman JSON / cURL ---------- */
@@ -153,7 +200,7 @@ export function openImportModal({ onImported, onImportCurl } = {}) {
         }
       }
     }
-  ]);
+  ], { sizeKey: 'import', width: '740px', height: '500px' });
 }
 
 /* ---------- Modal: Exportar Colecciones / Entornos ---------- */
@@ -191,9 +238,11 @@ export function openExportModal() {
       body.insertAdjacentHTML('beforeend', '<div class="empty-state">No hay entornos para exportar.</div>');
     } else {
       state.environments.forEach((env) => {
+        const grp = state.envGroups.find((g) => g.id === env.groupId);
+        const label = grp ? `[${grp.name}] ${env.name}` : env.name;
         const row = document.createElement('div');
         row.className = 'tree-row';
-        row.innerHTML = `<span class="tree-name">${escapeHtml(env.name)}</span>`;
+        row.innerHTML = `<span class="tree-name">${escapeHtml(label)}</span>`;
         const btn = document.createElement('button');
         btn.className = 'btn btn-xs btn-primary';
         btn.textContent = 'Descargar JSON';
@@ -207,7 +256,7 @@ export function openExportModal() {
         body.appendChild(row);
       });
     }
-  }, [{ label: 'Cerrar', onClick: closeModal }]);
+  }, [{ label: 'Cerrar', onClick: closeModal }], { sizeKey: 'export', width: '680px' });
 }
 
 export function exportSingleCollection(col) {
@@ -217,7 +266,49 @@ export function exportSingleCollection(col) {
   showToast(`Colección "${col.name}" exportada (Postman v2.1)`);
 }
 
-/* ---------- Modal: Gestor de Entornos y Variables Globales ---------- */
+/* ---------- Helper: Poblar select de entornos con <optgroup> ---------- */
+
+export function populateEnvSelectOptions(selectEl, { includeGlobals = false, includeEmpty = false } = {}) {
+  selectEl.innerHTML = '';
+  if (includeEmpty) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = 'Sin entorno';
+    selectEl.appendChild(opt);
+  }
+  if (includeGlobals) {
+    const opt = document.createElement('option');
+    opt.value = '__globals__';
+    opt.textContent = 'Variables Globales (siempre activas)';
+    selectEl.appendChild(opt);
+  }
+
+  const validGroupIds = new Set(state.envGroups.map((g) => g.id));
+  const ungrouped = state.environments.filter((e) => !e.groupId || !validGroupIds.has(e.groupId));
+
+  ungrouped.forEach((env) => {
+    const opt = document.createElement('option');
+    opt.value = env.id;
+    opt.textContent = includeGlobals ? `Entorno: ${env.name}` : env.name;
+    selectEl.appendChild(opt);
+  });
+
+  state.envGroups.forEach((grp) => {
+    const envsInGrp = state.environments.filter((e) => e.groupId === grp.id);
+    if (!envsInGrp.length) return;
+    const og = document.createElement('optgroup');
+    og.label = `▸ ${grp.name}`;
+    envsInGrp.forEach((env) => {
+      const opt = document.createElement('option');
+      opt.value = env.id;
+      opt.textContent = env.name;
+      og.appendChild(opt);
+    });
+    selectEl.appendChild(og);
+  });
+}
+
+/* ---------- Modal: Entornos, Clonado y Grupos de Entornos ---------- */
 
 export function openEnvironmentsModal({ onChanged } = {}) {
   let selectedId = state.activeEnvId || '__globals__';
@@ -225,6 +316,7 @@ export function openEnvironmentsModal({ onChanged } = {}) {
   const renderContent = (body) => {
     body.innerHTML = '';
 
+    // Fila 1: Selector y acciones de entorno (Nuevo, Clonar, Renombrar, Eliminar)
     const bar = document.createElement('div');
     bar.style.display = 'flex';
     bar.style.gap = '6px';
@@ -233,13 +325,8 @@ export function openEnvironmentsModal({ onChanged } = {}) {
     const sel = document.createElement('select');
     sel.className = 'input-select';
     sel.style.flex = '1';
-    sel.innerHTML = '<option value="__globals__">Variables Globales (siempre activas)</option>';
-    state.environments.forEach((env) => {
-      const opt = document.createElement('option');
-      opt.value = env.id;
-      opt.textContent = `Entorno: ${env.name}`;
-      sel.appendChild(opt);
-    });
+    populateEnvSelectOptions(sel, { includeGlobals: true });
+
     if (selectedId !== '__globals__' && !state.environments.some((e) => e.id === selectedId)) {
       selectedId = '__globals__';
     }
@@ -252,11 +339,12 @@ export function openEnvironmentsModal({ onChanged } = {}) {
     btnNew.addEventListener('click', () => {
       const name = prompt('Nombre del nuevo entorno:', 'QA');
       if (!name || !name.trim()) return;
-      const env = { id: createId('env'), name: name.trim(), values: [] };
+      const curEnv = state.environments.find((e) => e.id === selectedId);
+      const env = { id: createId('env'), name: name.trim(), groupId: curEnv?.groupId || '', values: [] };
       state.environments.push(env);
       state.activeEnvId = env.id;
       selectedId = env.id;
-      saveState();
+      saveState(true);
       onChanged?.();
       renderContent(body);
     });
@@ -265,6 +353,33 @@ export function openEnvironmentsModal({ onChanged } = {}) {
 
     const activeEnv = state.environments.find((e) => e.id === selectedId);
     if (activeEnv) {
+      const btnClone = document.createElement('button');
+      btnClone.className = 'btn btn-sm';
+      btnClone.title = 'Clonar este entorno con todas sus variables';
+      btnClone.textContent = 'Clonar';
+      btnClone.addEventListener('click', () => {
+        const name = prompt('Nombre para el entorno clonado:', `${activeEnv.name} - Copia`);
+        if (!name || !name.trim()) return;
+        const cloned = cloneEnvironment(activeEnv.id, name.trim());
+        if (!cloned) return;
+        selectedId = cloned.id;
+        onChanged?.();
+        renderContent(body);
+        showToast(`Entorno "${cloned.name}" clonado (${cloned.values.length} variables)`);
+      });
+
+      const btnRen = document.createElement('button');
+      btnRen.className = 'btn btn-sm';
+      btnRen.textContent = 'Renombrar';
+      btnRen.addEventListener('click', () => {
+        const name = prompt('Nuevo nombre del entorno:', activeEnv.name);
+        if (!name || !name.trim()) return;
+        activeEnv.name = name.trim();
+        saveState(true);
+        onChanged?.();
+        renderContent(body);
+      });
+
       const btnDel = document.createElement('button');
       btnDel.className = 'btn btn-sm btn-danger';
       btnDel.textContent = 'Eliminar';
@@ -273,48 +388,127 @@ export function openEnvironmentsModal({ onChanged } = {}) {
         state.environments = state.environments.filter((e) => e.id !== activeEnv.id);
         if (state.activeEnvId === activeEnv.id) state.activeEnvId = '';
         selectedId = '__globals__';
-        saveState();
+        saveState(true);
         onChanged?.();
         renderContent(body);
       });
-      bar.appendChild(btnDel);
+      bar.append(btnClone, btnRen, btnDel);
     }
-
     body.appendChild(bar);
 
+    // Fila 2: Gestión de Grupos de Entornos
+    const grpBar = document.createElement('div');
+    grpBar.className = 'env-group-bar';
+
+    const grpLbl = document.createElement('span');
+    grpLbl.textContent = activeEnv ? 'Grupo del entorno:' : 'Grupos de entornos:';
+    grpBar.appendChild(grpLbl);
+
+    const grpSel = document.createElement('select');
+    grpSel.className = 'input-select';
+    grpSel.style.minWidth = '180px';
+    grpSel.innerHTML = `<option value="">${activeEnv ? 'Sin grupo' : 'Selecciona un grupo...'}</option>`;
+    state.envGroups.forEach((g) => {
+      const opt = document.createElement('option');
+      opt.value = g.id;
+      opt.textContent = g.name;
+      grpSel.appendChild(opt);
+    });
+    if (activeEnv) {
+      grpSel.value = state.envGroups.some((g) => g.id === activeEnv.groupId) ? activeEnv.groupId : '';
+      grpSel.addEventListener('change', () => {
+        activeEnv.groupId = grpSel.value;
+        saveState(true);
+        onChanged?.();
+        renderContent(body);
+      });
+    }
+
+    const btnAddGrp = document.createElement('button');
+    btnAddGrp.className = 'btn btn-xs btn-primary';
+    btnAddGrp.textContent = '+ Grupo';
+    btnAddGrp.addEventListener('click', () => {
+      const name = prompt('Nombre del nuevo grupo de entornos (ej. Proyecto A, QA, Prod):');
+      if (!name || !name.trim()) return;
+      const grp = { id: createId('egrp'), name: name.trim() };
+      state.envGroups.push(grp);
+      if (activeEnv) activeEnv.groupId = grp.id;
+      saveState(true);
+      onChanged?.();
+      renderContent(body);
+      showToast(`Grupo "${grp.name}" creado`);
+    });
+
+    const btnRenGrp = document.createElement('button');
+    btnRenGrp.className = 'btn btn-xs';
+    btnRenGrp.textContent = 'Renombrar Grupo';
+    btnRenGrp.addEventListener('click', () => {
+      const grp = state.envGroups.find((g) => g.id === grpSel.value);
+      if (!grp) return showToast('Selecciona primero un grupo', 'warn');
+      const name = prompt('Nuevo nombre del grupo:', grp.name);
+      if (!name || !name.trim()) return;
+      grp.name = name.trim();
+      saveState(true);
+      onChanged?.();
+      renderContent(body);
+    });
+
+    const btnDelGrp = document.createElement('button');
+    btnDelGrp.className = 'btn btn-xs btn-danger';
+    btnDelGrp.textContent = 'Eliminar Grupo';
+    btnDelGrp.addEventListener('click', () => {
+      const grp = state.envGroups.find((g) => g.id === grpSel.value);
+      if (!grp) return showToast('Selecciona primero un grupo', 'warn');
+      if (!confirm(`¿Eliminar el grupo "${grp.name}"? Sus entornos pasarán a "Sin grupo".`)) return;
+      state.envGroups = state.envGroups.filter((g) => g.id !== grp.id);
+      state.environments.forEach((e) => { if (e.groupId === grp.id) e.groupId = ''; });
+      saveState(true);
+      onChanged?.();
+      renderContent(body);
+    });
+
+    grpBar.append(grpSel, btnAddGrp, btnRenGrp, btnDelGrp);
+    body.appendChild(grpBar);
+
+    // Tabla de variables
     const tableWrap = document.createElement('div');
+    tableWrap.className = 'env-modal-table';
     const targetList = activeEnv ? activeEnv.values : state.globals;
     renderKvTable(tableWrap, targetList, {
       keyPlaceholder: 'Nombre de variable (ej. base_url)',
+      showPreview: false,
       onChange: () => { saveState(); onChanged?.(); }
     });
     body.appendChild(tableWrap);
   };
 
-  openModal('Entornos y Variables ({{variable}})', renderContent, [
-    { label: 'Listo', className: 'btn btn-primary', onClick: () => { saveState(true); onChanged?.(); closeModal(); } }
-  ]);
+  openModal(
+    'Entornos, Grupos y Variables ({{variable}})',
+    renderContent,
+    [{ label: 'Listo', className: 'btn btn-primary', onClick: () => { saveState(true); onChanged?.(); closeModal(); } }],
+    { sizeKey: 'environments', width: '900px', height: '580px', resizable: true }
+  );
 }
 
-/* ---------- Modal: Guardar Petición en Colección / Carpeta ---------- */
+/* ---------- Modal: Guardar Petición en Colección / Subgrupo ---------- */
 
 export function openSaveRequestModal(tab, { onSaved } = {}) {
   let nameInput;
   let targetSelect;
 
   const destinations = [];
-  const collectFolders = (items, colId, prefix) => {
+  const collectSubgroups = (items, colId, prefix) => {
     (items || []).forEach((item) => {
       if (item.type === 'folder') {
         destinations.push({ label: `${prefix} / ${item.name}`, colId, targetList: item.items });
-        collectFolders(item.items, colId, `${prefix} / ${item.name}`);
+        collectSubgroups(item.items, colId, `${prefix} / ${item.name}`);
       }
     });
   };
   state.collections.forEach((col) => {
     col.items = col.items || [];
     destinations.push({ label: col.name, colId: col.id, targetList: col.items });
-    collectFolders(col.items, col.id, col.name);
+    collectSubgroups(col.items, col.id, col.name);
   });
 
   openModal('Guardar Petición', (body) => {
@@ -328,7 +522,7 @@ export function openSaveRequestModal(tab, { onSaved } = {}) {
 
     const rowDest = document.createElement('div');
     rowDest.className = 'auth-row';
-    rowDest.innerHTML = '<label>Colección / Carpeta</label>';
+    rowDest.innerHTML = '<label>Colección / Subgrupo</label>';
     targetSelect = document.createElement('select');
     targetSelect.className = 'input-select';
 
@@ -386,16 +580,71 @@ export function openSaveRequestModal(tab, { onSaved } = {}) {
         showToast(`Petición "${name}" guardada`);
       }
     }
-  ]);
+  ], { sizeKey: 'save', width: '580px' });
 }
 
-/* ---------- Modal: Auth y Variables de Colección / Carpeta ---------- */
+/* ---------- Modal: Mover Petición o Subgrupo ---------- */
+
+export function openMoveNodeModal(node, { onMoved } = {}) {
+  let destSelect;
+  const targets = [];
+
+  const walk = (items, prefix) => {
+    (items || []).forEach((item) => {
+      if (item.type !== 'folder') return;
+      if (item.id === node.id || (node.type === 'folder' && isDescendantNode(node, item.id))) return;
+      const path = `${prefix} / ${item.name}`;
+      targets.push({ id: item.id, label: path });
+      walk(item.items, path);
+    });
+  };
+
+  state.collections.forEach((col) => {
+    targets.push({ id: col.id, label: col.name });
+    walk(col.items, col.name);
+  });
+
+  openModal(`Mover "${node.name}"`, (body) => {
+    const row = document.createElement('div');
+    row.className = 'auth-row';
+    row.innerHTML = '<label>Destino (Colección / Subgrupo)</label>';
+    destSelect = document.createElement('select');
+    destSelect.className = 'input-select';
+    targets.forEach((t) => {
+      const opt = document.createElement('option');
+      opt.value = t.id;
+      opt.textContent = t.label;
+      destSelect.appendChild(opt);
+    });
+    row.appendChild(destSelect);
+    body.appendChild(row);
+  }, [
+    { label: 'Cancelar', onClick: closeModal },
+    {
+      label: 'Mover aquí',
+      className: 'btn btn-primary',
+      onClick: () => {
+        if (!destSelect.value) return;
+        const ok = moveNodeToTarget(node.id, destSelect.value);
+        if (ok) {
+          closeModal();
+          onMoved?.();
+          showToast(`"${node.name}" movido`);
+        } else {
+          showToast('No se puede mover a ese destino', 'warn');
+        }
+      }
+    }
+  ], { sizeKey: 'move', width: '560px' });
+}
+
+/* ---------- Modal: Auth y Variables de Colección / Subgrupo ---------- */
 
 export function openContainerConfigModal(node, isCollection, { onChanged } = {}) {
   node.auth = { ...createDefaultAuth(node.auth?.type || 'noauth'), ...(node.auth || {}) };
   if (isCollection) node.variables = node.variables || [];
 
-  openModal(`${isCollection ? 'Colección' : 'Carpeta'}: ${node.name}`, (body) => {
+  openModal(`${isCollection ? 'Colección' : 'Subgrupo'}: ${node.name}`, (body) => {
     const authRow = document.createElement('div');
     authRow.className = 'auth-row';
     authRow.innerHTML = '<label>Auth heredable</label>';
@@ -431,12 +680,13 @@ export function openContainerConfigModal(node, isCollection, { onChanged } = {})
       note.style.marginTop = '8px';
       note.textContent = 'Variables de colección (sobrescriben Globales, cedidas ante Entorno activo):';
       const varsWrap = document.createElement('div');
+      varsWrap.className = 'env-modal-table';
       renderKvTable(varsWrap, node.variables, { keyPlaceholder: 'Variable', onChange: () => saveState() });
       body.append(note, varsWrap);
     }
   }, [
     { label: 'Guardar y Cerrar', className: 'btn btn-primary', onClick: () => { saveState(true); onChanged?.(); closeModal(); } }
-  ]);
+  ], { sizeKey: 'container_cfg', width: '820px', height: '560px' });
 }
 
 /* ---------- Modal: Generador de Código (cURL / Fetch) ---------- */
@@ -479,5 +729,5 @@ export async function openCodeModal(tab) {
   }, [
     { label: 'Copiar', className: 'btn btn-primary', onClick: () => copyToClipboard(areaRef.value) },
     { label: 'Cerrar', onClick: closeModal }
-  ]);
+  ], { sizeKey: 'code', width: '740px', height: '480px' });
 }

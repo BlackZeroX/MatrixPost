@@ -15,11 +15,14 @@ import {
   cloneDeep,
   runtimeFiles
 } from './state.js';
-import { initMatrixRain, showToast, escapeHtml } from './utils.js';
-import { executeRequest, cancelActiveRequest } from './http-client.js';
+import { initMatrixRain, showToast, escapeHtml, copyToClipboard } from './utils.js';
+import { executeRequest, cancelActiveRequest, buildPreparedRequest } from './http-client.js';
+import { generateCurlSnippet } from './postman-io.js';
 import { initSidebar, renderSidebar } from './ui-sidebar.js';
 import { initRequestUI, renderRequestEditor } from './ui-request.js';
 import { initResponseUI, renderResponse, renderResponseLoading } from './ui-response.js';
+import { showContextMenu } from './ui-context-menu.js';
+import { initVarPicker } from './ui-var-picker.js';
 import {
   initModals,
   openImportModal,
@@ -27,8 +30,10 @@ import {
   openEnvironmentsModal,
   openSaveRequestModal,
   openContainerConfigModal,
+  openMoveNodeModal,
   openCodeModal,
-  exportSingleCollection
+  exportSingleCollection,
+  populateEnvSelectOptions
 } from './ui-modals.js';
 
 let isSending = false;
@@ -47,14 +52,18 @@ async function bootstrap() {
   });
 
   initModals();
+  initVarPicker();
   initRequestUI({ onDirty: () => renderTabs() });
   initResponseUI();
   initSidebar({
     onOpenRequest: openRequestInTab,
     onEditContainerConfig: (node, isCollection) =>
-      openContainerConfigModal(node, isCollection, { onChanged: () => renderSidebar() }),
+      openContainerConfigModal(node, isCollection, { onChanged: () => { renderSidebar(); renderRequestEditor(); } }),
+    onMoveNode: (node) => openMoveNodeModal(node, { onMoved: () => { renderSidebar(); renderRequestEditor(); } }),
     onExportCollection: (col) => exportSingleCollection(col),
-    onTabsChanged: () => renderTabs()
+    onTabsChanged: () => renderTabs(),
+    onOpenImport: openImportFlow,
+    onCopyCurl: (req, collectionId) => copyRequestAsCurl(req, collectionId)
   });
 
   wireTopbar();
@@ -66,17 +75,29 @@ async function bootstrap() {
   renderAll();
 }
 
-function wireTopbar() {
-  document.getElementById('btn-import').addEventListener('click', () => {
-    openImportModal({
-      onImported: () => {
-        renderEnvSelect();
-        renderSidebar();
-      },
-      onImportCurl: (req) => openRequestInTab(req, { forceNewTab: true })
-    });
+function openImportFlow() {
+  openImportModal({
+    onImported: () => {
+      renderEnvSelect();
+      renderSidebar();
+      renderRequestEditor();
+    },
+    onImportCurl: (req) => openRequestInTab(req, { forceNewTab: true })
   });
+}
 
+async function copyRequestAsCurl(req, collectionId = null) {
+  try {
+    const tempTab = { tabId: '', collectionId, requestId: req.id || null, request: req };
+    const prepared = await buildPreparedRequest(tempTab);
+    await copyToClipboard(generateCurlSnippet(prepared));
+  } catch (err) {
+    showToast(err.message || 'No se pudo generar el cURL', 'warn');
+  }
+}
+
+function wireTopbar() {
+  document.getElementById('btn-import').addEventListener('click', openImportFlow);
   document.getElementById('btn-export').addEventListener('click', () => openExportModal());
 
   document.getElementById('btn-code').addEventListener('click', () => {
@@ -87,11 +108,17 @@ function wireTopbar() {
   document.getElementById('env-select').addEventListener('change', (e) => {
     state.activeEnvId = e.target.value;
     saveState();
+    renderRequestEditor();
     showToast(state.activeEnvId ? 'Entorno cambiado' : 'Sin entorno activo');
   });
 
   document.getElementById('btn-manage-envs').addEventListener('click', () => {
-    openEnvironmentsModal({ onChanged: () => renderEnvSelect() });
+    openEnvironmentsModal({
+      onChanged: () => {
+        renderEnvSelect();
+        renderRequestEditor();
+      }
+    });
   });
 }
 
@@ -145,6 +172,17 @@ function openRequestInTab(req, { collectionId = null, requestId = null, forceNew
   renderAll();
 }
 
+function duplicateTab(tab) {
+  const copy = cloneDeep(tab.request);
+  copy.name = `${copy.name || 'Petición'} (copia)`;
+  const newTab = createTabFromRequest(copy, { collectionId: tab.collectionId, requestId: null, dirty: true });
+  const idx = state.tabs.findIndex((t) => t.tabId === tab.tabId);
+  state.tabs.splice(idx + 1, 0, newTab);
+  state.activeTabId = newTab.tabId;
+  saveState();
+  renderAll();
+}
+
 function closeTab(tabId) {
   const idx = state.tabs.findIndex((t) => t.tabId === tabId);
   if (idx === -1) return;
@@ -154,6 +192,24 @@ function closeTab(tabId) {
     const next = state.tabs[idx] || state.tabs[idx - 1];
     state.activeTabId = next ? next.tabId : '';
   }
+  ensureAtLeastOneTab();
+  saveState();
+  renderAll();
+}
+
+function closeOtherTabs(keepTabId) {
+  state.tabs.forEach((t) => { if (t.tabId !== keepTabId) runtimeFiles.delete(t.tabId); });
+  state.tabs = state.tabs.filter((t) => t.tabId === keepTabId);
+  state.activeTabId = keepTabId;
+  ensureAtLeastOneTab();
+  saveState();
+  renderAll();
+}
+
+function closeAllTabs() {
+  runtimeFiles.clear();
+  state.tabs = [];
+  state.activeTabId = '';
   ensureAtLeastOneTab();
   saveState();
   renderAll();
@@ -175,6 +231,7 @@ async function handleSend() {
     if (result.extracted?.length) {
       const names = result.extracted.map((x) => x.varName).join(', ');
       showToast(`Variables actualizadas: ${names}`);
+      renderRequestEditor();
     }
   } catch (err) {
     const aborted = err?.name === 'AbortError';
@@ -198,8 +255,8 @@ function toggleSendingUI(sending) {
   document.getElementById('btn-cancel').classList.toggle('hidden', !sending);
 }
 
-function handleSave() {
-  const tab = getActiveTab();
+function handleSave(targetTab = null) {
+  const tab = targetTab || getActiveTab();
   if (!tab) return;
 
   if (tab.requestId) {
@@ -228,13 +285,7 @@ function handleSave() {
 
 function renderEnvSelect() {
   const sel = document.getElementById('env-select');
-  sel.innerHTML = '<option value="">Sin entorno</option>';
-  state.environments.forEach((env) => {
-    const opt = document.createElement('option');
-    opt.value = env.id;
-    opt.textContent = env.name;
-    sel.appendChild(opt);
-  });
+  populateEnvSelectOptions(sel, { includeEmpty: true });
   if (!state.environments.some((e) => e.id === state.activeEnvId)) {
     state.activeEnvId = '';
   }
@@ -269,6 +320,18 @@ function renderTabs() {
         saveState();
         renderAll();
       }
+    });
+
+    el.addEventListener('contextmenu', (e) => {
+      showContextMenu(e, [
+        { label: 'Guardar', shortcut: 'Ctrl+S', onClick: () => handleSave(tab) },
+        { label: 'Duplicar pestaña', onClick: () => duplicateTab(tab) },
+        { label: 'Copiar como cURL', onClick: () => copyRequestAsCurl(tab.request, tab.collectionId) },
+        { separator: true },
+        { label: 'Cerrar pestaña', onClick: () => closeTab(tab.tabId) },
+        { label: 'Cerrar otras pestañas', disabled: state.tabs.length <= 1, onClick: () => closeOtherTabs(tab.tabId) },
+        { label: 'Cerrar todas las pestañas', danger: true, onClick: () => closeAllTabs() }
+      ]);
     });
 
     list.appendChild(el);

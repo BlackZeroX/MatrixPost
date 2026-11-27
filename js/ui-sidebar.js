@@ -1,5 +1,5 @@
 /**
- * MatrixPost — Panel Lateral (Colecciones e Historial)
+ * MatrixPost — Panel Lateral (Grupos de Colecciones, Subgrupos e Historial)
  * Autor: Ortega Avila, Miguel Angel
  */
 
@@ -10,9 +10,11 @@ import {
   createEmptyRequest,
   saveState,
   findNodePath,
-  getActiveTab
+  getActiveTab,
+  cloneDeep
 } from './state.js';
-import { escapeHtml, showToast } from './utils.js';
+import { escapeHtml, showToast, copyToClipboard } from './utils.js';
+import { showContextMenu } from './ui-context-menu.js';
 
 let callbacks = {};
 
@@ -28,23 +30,7 @@ export function initSidebar(cbs = {}) {
   });
 
   document.getElementById('sidebar-search').addEventListener('input', () => renderSidebar());
-
-  document.getElementById('btn-new-collection').addEventListener('click', () => {
-    const name = prompt('Nombre de la nueva colección:');
-    if (!name || !name.trim()) return;
-    state.collections.push({
-      id: createId('col'),
-      name: name.trim(),
-      description: '',
-      expanded: true,
-      auth: createDefaultAuth('noauth'),
-      variables: [],
-      items: []
-    });
-    saveState();
-    renderSidebar();
-    showToast(`Colección "${name.trim()}" creada`);
-  });
+  document.getElementById('btn-new-collection').addEventListener('click', () => promptNewCollection(''));
 
   document.getElementById('btn-clear-history').addEventListener('click', () => {
     if (!state.history.length || !confirm('¿Limpiar todo el historial de peticiones?')) return;
@@ -54,7 +40,75 @@ export function initSidebar(cbs = {}) {
     showToast('Historial limpiado');
   });
 
+  document.getElementById('sidebar-content').addEventListener('contextmenu', (e) => {
+    if (e.target.closest('.tree-row') || e.target.closest('.col-group-header')) return;
+    const mode = state.settings.sidebarTab || 'collections';
+    if (mode === 'history') {
+      showContextMenu(e, [
+        {
+          label: 'Limpiar todo el historial',
+          danger: true,
+          disabled: !state.history.length,
+          onClick: () => document.getElementById('btn-clear-history').click()
+        }
+      ]);
+      return;
+    }
+    showContextMenu(e, [
+      { label: '+ Nueva colección', onClick: () => promptNewCollection('') },
+      { label: '+ Nuevo grupo de colecciones', onClick: promptNewCollectionGroup },
+      { label: 'Importar Postman JSON / cURL', onClick: () => callbacks.onOpenImport?.() },
+      { separator: true },
+      { label: 'Expandir todo', onClick: () => setAllExpanded(true) },
+      { label: 'Colapsar todo', onClick: () => setAllExpanded(false) }
+    ]);
+  });
+
   renderSidebar();
+}
+
+function promptNewCollection(groupId = '') {
+  const name = prompt('Nombre de la nueva colección:');
+  if (!name || !name.trim()) return;
+  state.collections.push({
+    id: createId('col'),
+    name: name.trim(),
+    groupId,
+    description: '',
+    expanded: true,
+    auth: createDefaultAuth('noauth'),
+    variables: [],
+    items: []
+  });
+  saveState(true);
+  renderSidebar();
+  showToast(`Colección "${name.trim()}" creada`);
+}
+
+function promptNewCollectionGroup() {
+  const name = prompt('Nombre del grupo de colecciones:');
+  if (!name || !name.trim()) return;
+  state.collectionGroups.push({ id: createId('cgrp'), name: name.trim(), expanded: true });
+  saveState(true);
+  renderSidebar();
+  showToast(`Grupo "${name.trim()}" creado`);
+}
+
+function setAllExpanded(flag) {
+  state.collectionGroups.forEach((g) => { g.expanded = flag; });
+  const walk = (nodes) => (nodes || []).forEach((n) => {
+    if ('expanded' in n || n.type === 'folder') n.expanded = flag;
+    if (Array.isArray(n.items)) walk(n.items);
+  });
+  walk(state.collections);
+  saveState();
+  renderSidebar();
+}
+
+function reassignIds(node) {
+  node.id = createId(node.type === 'folder' ? 'fld' : node.type === 'request' ? 'req' : 'col');
+  if (Array.isArray(node.items)) node.items.forEach(reassignIds);
+  return node;
 }
 
 export function renderSidebar() {
@@ -71,75 +125,174 @@ export function renderSidebar() {
   btnClearHist.classList.toggle('hidden', mode !== 'history');
 
   container.innerHTML = '';
-  if (mode === 'history') {
-    renderHistoryList(container, query);
-  } else {
-    renderCollectionsTree(container, query);
-  }
+  if (mode === 'history') renderHistoryList(container, query);
+  else renderCollectionsTree(container, query);
 }
 
 function renderCollectionsTree(container, query) {
-  if (!state.collections.length) {
-    container.innerHTML = '<div class="empty-state">Sin colecciones.<br/>Crea una con "+ Col" o importa un JSON de Postman.</div>';
+  if (!state.collections.length && !state.collectionGroups.length) {
+    container.innerHTML = '<div class="empty-state">Sin colecciones.<br/>Clic derecho aquí, usa "+ Col" o importa un JSON de Postman.</div>';
     return;
   }
 
   const activeReqId = getActiveTab()?.requestId || '';
+  const validGroupIds = new Set(state.collectionGroups.map((g) => g.id));
   let renderedCount = 0;
 
-  state.collections.forEach((col) => {
-    if (query && !nodeMatchesQuery(col, query)) return;
+  // 1. Grupos de colecciones
+  state.collectionGroups.forEach((grp) => {
+    const colsInGrp = state.collections.filter((c) => c.groupId === grp.id);
+    const matching = query ? colsInGrp.filter((c) => nodeMatchesQuery(c, query)) : colsInGrp;
+    if (query && !matching.length && !grp.name.toLowerCase().includes(query)) return;
     renderedCount++;
 
-    const group = document.createElement('div');
-    group.className = 'tree-group';
+    const block = document.createElement('div');
+    block.className = 'col-group-block';
+    const isExpanded = query ? true : grp.expanded !== false;
 
-    const row = document.createElement('div');
-    row.className = 'tree-row';
-    const isExpanded = query ? true : col.expanded !== false;
-    const authTag = col.auth?.type && col.auth.type !== 'noauth' ? ` [${col.auth.type}]` : '';
-
-    row.innerHTML = `
-      <div class="tree-label">
-        <span>${isExpanded ? '▾' : '▸'}</span>
-        <span class="tree-name" title="${escapeHtml(col.name)}">${escapeHtml(col.name)}${escapeHtml(authTag)}</span>
-      </div>
-      <div class="tree-actions">
-        <button class="btn btn-xs" data-act="add-req" title="Nueva petición">+R</button>
-        <button class="btn btn-xs" data-act="add-fld" title="Nueva carpeta">+C</button>
-        <button class="btn btn-xs" data-act="auth" title="Auth / Vars de colección">Auth</button>
-        <button class="btn btn-xs" data-act="export" title="Exportar Postman JSON">Exp</button>
-        <button class="btn btn-xs btn-danger" data-act="delete" title="Eliminar colección">x</button>
+    const head = document.createElement('div');
+    head.className = 'col-group-header';
+    head.innerHTML = `
+      <span class="tree-name">${isExpanded ? '▾' : '▸'} [${escapeHtml(grp.name)}] (${colsInGrp.length})</span>
+      <div class="tree-actions" style="display:inline-flex">
+        <button class="btn btn-xs" data-gact="add-col" title="Nueva colección en este grupo">+</button>
       </div>
     `;
 
-    row.addEventListener('click', (e) => {
-      const act = e.target.closest('button')?.dataset.act;
-      if (!act) {
-        col.expanded = !isExpanded;
-        saveState();
-        renderSidebar();
+    head.addEventListener('click', (e) => {
+      if (e.target.closest('[data-gact="add-col"]')) {
+        e.stopPropagation();
+        promptNewCollection(grp.id);
         return;
       }
-      e.stopPropagation();
-      handleContainerAction(act, col, col.id);
+      grp.expanded = !isExpanded;
+      saveState();
+      renderSidebar();
     });
 
-    group.appendChild(row);
+    head.addEventListener('contextmenu', (e) => {
+      showContextMenu(e, [
+        { label: '+ Nueva colección en este grupo', onClick: () => promptNewCollection(grp.id) },
+        {
+          label: 'Renombrar grupo',
+          onClick: () => {
+            const name = prompt('Nuevo nombre del grupo:', grp.name);
+            if (!name || !name.trim()) return;
+            grp.name = name.trim();
+            saveState(true);
+            renderSidebar();
+          }
+        },
+        { separator: true },
+        {
+          label: 'Eliminar grupo (mantiene colecciones)',
+          danger: true,
+          onClick: () => {
+            if (!confirm(`¿Eliminar el grupo "${grp.name}"?`)) return;
+            state.collectionGroups = state.collectionGroups.filter((g) => g.id !== grp.id);
+            state.collections.forEach((c) => { if (c.groupId === grp.id) c.groupId = ''; });
+            saveState(true);
+            renderSidebar();
+          }
+        }
+      ]);
+    });
 
+    block.appendChild(head);
     if (isExpanded) {
-      const children = document.createElement('div');
-      children.className = 'tree-children';
-      renderItems(children, col.items || [], col.id, query, activeReqId);
-      group.appendChild(children);
+      const body = document.createElement('div');
+      body.className = 'col-group-body';
+      if (!matching.length) {
+        body.innerHTML = '<div class="empty-state" style="padding:8px">Sin colecciones en este grupo.</div>';
+      } else {
+        matching.forEach((col) => body.appendChild(buildCollectionNode(col, query, activeReqId)));
+      }
+      block.appendChild(body);
     }
-
-    container.appendChild(group);
+    container.appendChild(block);
   });
+
+  // 2. Colecciones sin grupo
+  state.collections
+    .filter((c) => !c.groupId || !validGroupIds.has(c.groupId))
+    .forEach((col) => {
+      if (query && !nodeMatchesQuery(col, query)) return;
+      renderedCount++;
+      container.appendChild(buildCollectionNode(col, query, activeReqId));
+    });
 
   if (!renderedCount) {
     container.innerHTML = '<div class="empty-state">Sin coincidencias para el filtro.</div>';
   }
+}
+
+function buildCollectionNode(col, query, activeReqId) {
+  const group = document.createElement('div');
+  group.className = 'tree-group';
+
+  const row = document.createElement('div');
+  row.className = 'tree-row';
+  const isExpanded = query ? true : col.expanded !== false;
+  const authTag = col.auth?.type && col.auth.type !== 'noauth' ? ` [${col.auth.type}]` : '';
+
+  row.innerHTML = `
+    <div class="tree-label">
+      <span>${isExpanded ? '▾' : '▸'}</span>
+      <span class="tree-name" title="${escapeHtml(col.name)}">${escapeHtml(col.name)}${escapeHtml(authTag)}</span>
+    </div>
+    <div class="tree-actions">
+      <button class="btn btn-xs" data-act="add-req" title="Nueva petición">+R</button>
+      <button class="btn btn-xs" data-act="add-fld" title="Nuevo subgrupo">+S</button>
+      <button class="btn btn-xs" data-act="auth" title="Auth / Vars de colección">Auth</button>
+      <button class="btn btn-xs" data-act="export" title="Exportar Postman JSON">Exp</button>
+      <button class="btn btn-xs btn-danger" data-act="delete" title="Eliminar colección">x</button>
+    </div>
+  `;
+
+  row.addEventListener('click', (e) => {
+    const act = e.target.closest('button')?.dataset.act;
+    if (!act) {
+      col.expanded = !isExpanded;
+      saveState();
+      renderSidebar();
+      return;
+    }
+    e.stopPropagation();
+    handleContainerAction(act, col, col.id);
+  });
+
+  row.addEventListener('contextmenu', (e) => {
+    const groupItems = state.collectionGroups.map((g) => ({
+      label: `Mover a grupo: ${g.name}`,
+      disabled: col.groupId === g.id,
+      onClick: () => { col.groupId = g.id; g.expanded = true; saveState(true); renderSidebar(); }
+    }));
+
+    showContextMenu(e, [
+      { label: '+ Nueva petición', onClick: () => handleContainerAction('add-req', col, col.id) },
+      { label: '+ Nuevo subgrupo', onClick: () => handleContainerAction('add-fld', col, col.id) },
+      { separator: true },
+      { label: 'Configurar Auth y Variables', onClick: () => handleContainerAction('auth', col, col.id) },
+      { label: 'Renombrar colección', onClick: () => handleContainerAction('rename', col, col.id) },
+      { label: 'Duplicar colección', onClick: () => handleContainerAction('dup', col, col.id) },
+      { label: 'Exportar Postman JSON v2.1', onClick: () => handleContainerAction('export', col, col.id) },
+      ...(groupItems.length || col.groupId ? [{ separator: true }] : []),
+      ...groupItems,
+      ...(col.groupId ? [{ label: 'Sacar del grupo', onClick: () => { col.groupId = ''; saveState(true); renderSidebar(); } }] : []),
+      { separator: true },
+      { label: 'Eliminar colección', danger: true, onClick: () => handleContainerAction('delete', col, col.id) }
+    ]);
+  });
+
+  group.appendChild(row);
+
+  if (isExpanded) {
+    const children = document.createElement('div');
+    children.className = 'tree-children';
+    renderItems(children, col.items || [], col.id, query, activeReqId);
+    group.appendChild(children);
+  }
+  return group;
 }
 
 function renderItems(parentEl, items, collectionId, query, activeReqId) {
@@ -159,9 +312,9 @@ function renderItems(parentEl, items, collectionId, query, activeReqId) {
         </div>
         <div class="tree-actions">
           <button class="btn btn-xs" data-act="add-req" title="Nueva petición">+R</button>
-          <button class="btn btn-xs" data-act="add-fld" title="Nueva subcarpeta">+C</button>
-          <button class="btn btn-xs" data-act="auth" title="Auth de carpeta">Auth</button>
-          <button class="btn btn-xs btn-danger" data-act="delete" title="Eliminar carpeta">x</button>
+          <button class="btn btn-xs" data-act="add-fld" title="Nuevo subgrupo anidado">+S</button>
+          <button class="btn btn-xs" data-act="auth" title="Auth de subgrupo">Auth</button>
+          <button class="btn btn-xs btn-danger" data-act="delete" title="Eliminar subgrupo">x</button>
         </div>
       `;
 
@@ -177,6 +330,20 @@ function renderItems(parentEl, items, collectionId, query, activeReqId) {
         handleContainerAction(act, item, collectionId);
       });
 
+      row.addEventListener('contextmenu', (e) => {
+        showContextMenu(e, [
+          { label: '+ Nueva petición', onClick: () => handleContainerAction('add-req', item, collectionId) },
+          { label: '+ Nuevo subgrupo anidado', onClick: () => handleContainerAction('add-fld', item, collectionId) },
+          { separator: true },
+          { label: 'Mover subgrupo a...', onClick: () => callbacks.onMoveNode?.(item) },
+          { label: 'Configurar Auth de subgrupo', onClick: () => handleContainerAction('auth', item, collectionId) },
+          { label: 'Renombrar subgrupo', onClick: () => handleContainerAction('rename', item, collectionId) },
+          { label: 'Duplicar subgrupo', onClick: () => handleContainerAction('dup', item, collectionId) },
+          { separator: true },
+          { label: 'Eliminar subgrupo', danger: true, onClick: () => handleContainerAction('delete', item, collectionId) }
+        ]);
+      });
+
       group.appendChild(row);
       if (isExpanded) {
         const sub = document.createElement('div');
@@ -188,7 +355,6 @@ function renderItems(parentEl, items, collectionId, query, activeReqId) {
       return;
     }
 
-    // Petición individual
     const row = document.createElement('div');
     row.className = `tree-row ${item.id === activeReqId ? 'active' : ''}`;
     const method = (item.method || 'GET').toUpperCase();
@@ -214,6 +380,21 @@ function renderItems(parentEl, items, collectionId, query, activeReqId) {
       handleRequestAction(act, item, collectionId);
     });
 
+    row.addEventListener('contextmenu', (e) => {
+      showContextMenu(e, [
+        { label: 'Abrir', onClick: () => callbacks.onOpenRequest?.(item, { collectionId, requestId: item.id }) },
+        { label: 'Abrir en nueva pestaña', onClick: () => callbacks.onOpenRequest?.(item, { collectionId, requestId: item.id, forceNewTab: true }) },
+        { separator: true },
+        { label: 'Mover a subgrupo / colección...', onClick: () => callbacks.onMoveNode?.(item) },
+        { label: 'Copiar como cURL', onClick: () => callbacks.onCopyCurl?.(item, collectionId) },
+        { label: 'Copiar URL', disabled: !item.url, onClick: () => copyToClipboard(item.url || '') },
+        { separator: true },
+        { label: 'Renombrar', onClick: () => handleRequestAction('rename', item, collectionId) },
+        { label: 'Duplicar', onClick: () => handleRequestAction('dup', item, collectionId) },
+        { label: 'Eliminar', danger: true, onClick: () => handleRequestAction('delete', item, collectionId) }
+      ]);
+    });
+
     parentEl.appendChild(row);
   });
 }
@@ -230,7 +411,7 @@ function handleContainerAction(act, containerNode, collectionId) {
     renderSidebar();
     callbacks.onOpenRequest?.(req, { collectionId, requestId: req.id });
   } else if (act === 'add-fld') {
-    const name = prompt('Nombre de la carpeta:', 'Nueva Carpeta');
+    const name = prompt('Nombre del subgrupo:', 'Nuevo Subgrupo');
     if (!name || !name.trim()) return;
     containerNode.items = containerNode.items || [];
     containerNode.items.push({
@@ -244,6 +425,22 @@ function handleContainerAction(act, containerNode, collectionId) {
     containerNode.expanded = true;
     saveState();
     renderSidebar();
+  } else if (act === 'rename') {
+    const name = prompt('Nuevo nombre:', containerNode.name);
+    if (!name || !name.trim()) return;
+    containerNode.name = name.trim();
+    saveState();
+    renderSidebar();
+  } else if (act === 'dup') {
+    const found = findNodePath(containerNode.id);
+    if (!found) return;
+    const copy = reassignIds(cloneDeep(containerNode));
+    copy.name = `${containerNode.name} (copia)`;
+    const idx = found.list.findIndex((n) => n.id === containerNode.id);
+    found.list.splice(idx + 1, 0, copy);
+    saveState();
+    renderSidebar();
+    showToast(`"${copy.name}" duplicado`);
   } else if (act === 'auth') {
     callbacks.onEditContainerConfig?.(containerNode, containerNode.id === collectionId);
   } else if (act === 'export') {
@@ -276,7 +473,7 @@ function handleRequestAction(act, item, collectionId) {
     renderSidebar();
     callbacks.onTabsChanged?.();
   } else if (act === 'dup') {
-    const copy = JSON.parse(JSON.stringify(item));
+    const copy = cloneDeep(item);
     copy.id = createId('req');
     copy.name = `${item.name} (copia)`;
     found.list.splice(found.index + 1, 0, copy);
@@ -323,6 +520,24 @@ function renderHistoryList(container, query) {
 
     row.addEventListener('click', () => {
       callbacks.onOpenRequest?.(req, { collectionId: null, requestId: null, forceNewTab: true });
+    });
+
+    row.addEventListener('contextmenu', (e) => {
+      showContextMenu(e, [
+        { label: 'Abrir en nueva pestaña', onClick: () => callbacks.onOpenRequest?.(req, { collectionId: null, requestId: null, forceNewTab: true }) },
+        { label: 'Copiar como cURL', onClick: () => callbacks.onCopyCurl?.(req, null) },
+        { label: 'Copiar URL', disabled: !req.url, onClick: () => copyToClipboard(req.url || '') },
+        { separator: true },
+        {
+          label: 'Eliminar del historial',
+          danger: true,
+          onClick: () => {
+            state.history = state.history.filter((h) => h.id !== entry.id);
+            saveState();
+            renderSidebar();
+          }
+        }
+      ]);
     });
 
     container.appendChild(row);

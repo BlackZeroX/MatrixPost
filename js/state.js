@@ -102,7 +102,9 @@ export function createTabFromRequest(req, meta = {}) {
 
 export const state = {
   collections: [],
+  collectionGroups: [],
   environments: [],
+  envGroups: [],
   activeEnvId: '',
   globals: [],
   history: [],
@@ -114,7 +116,6 @@ export const state = {
   }
 };
 
-// Archivos binarios en memoria por tabId (no serializables en storage)
 export const runtimeFiles = new Map();
 
 export function getActiveTab() {
@@ -147,7 +148,9 @@ export async function loadState() {
 
   if (saved) {
     state.collections = Array.isArray(saved.collections) ? saved.collections : [];
+    state.collectionGroups = Array.isArray(saved.collectionGroups) ? saved.collectionGroups : [];
     state.environments = Array.isArray(saved.environments) ? saved.environments : [];
+    state.envGroups = Array.isArray(saved.envGroups) ? saved.envGroups : [];
     state.activeEnvId = saved.activeEnvId || '';
     state.globals = Array.isArray(saved.globals) ? saved.globals : [];
     state.history = Array.isArray(saved.history) ? saved.history : [];
@@ -164,7 +167,9 @@ export function saveState(immediate = false) {
   const persist = async () => {
     const payload = {
       collections: state.collections,
+      collectionGroups: state.collectionGroups,
       environments: state.environments,
+      envGroups: state.envGroups,
       activeEnvId: state.activeEnvId,
       globals: state.globals,
       history: state.history.slice(0, 120),
@@ -191,7 +196,24 @@ export function saveState(immediate = false) {
   saveTimer = setTimeout(persist, 250);
 }
 
-/** Busca una colección, carpeta o petición y devuelve su ruta jerárquica */
+/** Clona un entorno con todas sus variables y su grupo */
+export function cloneEnvironment(envId, customName = '') {
+  const idx = state.environments.findIndex((e) => e.id === envId);
+  if (idx === -1) return null;
+  const orig = state.environments[idx];
+  const copy = {
+    id: createId('env'),
+    name: customName.trim() || `${orig.name} (copia)`,
+    groupId: orig.groupId || '',
+    values: cloneDeep(orig.values || [])
+  };
+  state.environments.splice(idx + 1, 0, copy);
+  state.activeEnvId = copy.id;
+  saveState(true);
+  return copy;
+}
+
+/** Busca una colección, subgrupo o petición y devuelve su ruta jerárquica */
 export function findNodePath(targetId) {
   for (const col of state.collections) {
     if (col.id === targetId) return { collection: col, parents: [], node: col, list: state.collections };
@@ -213,7 +235,40 @@ function searchItems(items, targetId, parents) {
   return null;
 }
 
-/** Resuelve 'inherit' buscando la autenticación definida en carpeta padre o colección */
+export function isDescendantNode(container, targetId) {
+  if (!container || !Array.isArray(container.items)) return false;
+  return container.items.some((item) => item.id === targetId || isDescendantNode(item, targetId));
+}
+
+/** Mueve una petición o subgrupo dentro de otro subgrupo o raíz de colección */
+export function moveNodeToTarget(nodeId, targetContainerId) {
+  if (!nodeId || !targetContainerId || nodeId === targetContainerId) return false;
+  const src = findNodePath(nodeId);
+  const dst = findNodePath(targetContainerId);
+  if (!src || !dst) return false;
+  if (src.node.type === 'folder' && isDescendantNode(src.node, targetContainerId)) return false;
+
+  src.list.splice(src.index, 1);
+  dst.node.items = dst.node.items || [];
+  dst.node.items.push(src.node);
+  dst.node.expanded = true;
+
+  // Actualizar collectionId de pestañas abiertas si cambió de colección
+  const newColId = dst.collection.id;
+  const syncTabs = (n) => {
+    if (n.type === 'request') {
+      state.tabs.forEach((t) => { if (t.requestId === n.id) t.collectionId = newColId; });
+    } else if (Array.isArray(n.items)) {
+      n.items.forEach(syncTabs);
+    }
+  };
+  syncTabs(src.node);
+
+  saveState(true);
+  return true;
+}
+
+/** Resuelve 'inherit' buscando la autenticación definida en subgrupo padre o colección */
 export function resolveEffectiveAuth(tab) {
   const reqAuth = tab?.request?.auth || createDefaultAuth('noauth');
   if (reqAuth.type !== 'inherit') return reqAuth;
@@ -252,7 +307,6 @@ export function getVariablesMap(collectionId = null) {
   return map;
 }
 
-/** Guarda o actualiza una variable extraída en el entorno activo (o en globals si no hay entorno) */
 export function upsertVariable(key, value) {
   if (!key) return;
   const env = state.environments.find((e) => e.id === state.activeEnvId);

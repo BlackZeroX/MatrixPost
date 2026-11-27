@@ -6,8 +6,10 @@
 import { getActiveTab, saveState, createDefaultAuth, runtimeFiles, getVariablesMap } from './state.js';
 import { parseQueryFromUrl, buildUrlWithParams, interpolateObject, showToast } from './utils.js';
 import { fetchOAuth2Token, generatePkcePair } from './auth-engine.js';
+import { openVarPicker, updateVarHint } from './ui-var-picker.js';
 
 let onDirtyCb = () => {};
+let urlPreviewEl = null;
 
 const AUTH_SCHEMAS = {
   apikey: [
@@ -20,7 +22,7 @@ const AUTH_SCHEMAS = {
   ],
   jwt: [
     { key: 'algorithm', label: 'Algoritmo', type: 'select', options: ['HS256', 'HS384', 'HS512'] },
-    { key: 'secret', label: 'Secret', placeholder: 'clave-secreta' },
+    { key: 'secret', label: 'Secret', type: 'password', placeholder: '{{jwt_secret}}' },
     { key: 'isSecretBase64Encoded', label: 'Secret en Base64', type: 'checkbox' },
     { key: 'payload', label: 'Payload (JSON)', type: 'textarea' },
     { key: 'header', label: 'Header extra (JSON)', placeholder: '{}' },
@@ -29,12 +31,12 @@ const AUTH_SCHEMAS = {
     { key: 'queryParamKey', label: 'Query Param Key', placeholder: 'token' }
   ],
   basic: [
-    { key: 'username', label: 'Username', placeholder: 'usuario' },
-    { key: 'password', label: 'Password', type: 'password', placeholder: 'contraseña' }
+    { key: 'username', label: 'Username', placeholder: '{{username}}' },
+    { key: 'password', label: 'Password', type: 'password', placeholder: '{{password}}' }
   ],
   digest: [
-    { key: 'username', label: 'Username' },
-    { key: 'password', label: 'Password', type: 'password' },
+    { key: 'username', label: 'Username', placeholder: '{{username}}' },
+    { key: 'password', label: 'Password', type: 'password', placeholder: '{{password}}' },
     { key: 'realm', label: 'Realm (auto 401 si vacío)' },
     { key: 'nonce', label: 'Nonce (auto 401 si vacío)' },
     { key: 'algorithm', label: 'Algoritmo', type: 'select', options: ['MD5', 'SHA-256'] },
@@ -56,11 +58,11 @@ const AUTH_SCHEMAS = {
     { key: 'headerPrefix', label: 'Header Prefix', placeholder: 'Bearer' },
     { key: 'addTokenTo', label: 'Enviar en', type: 'select', options: ['header', 'query'] },
     { key: 'grantType', label: 'Grant Type', type: 'select', options: ['client_credentials', 'password', 'refresh_token', 'authorization_code'] },
-    { key: 'tokenUrl', label: 'Access Token URL', placeholder: 'https://auth.ejemplo.com/oauth/token' },
-    { key: 'authUrl', label: 'Auth URL (solo Auth Code)', placeholder: 'https://auth.ejemplo.com/authorize' },
+    { key: 'tokenUrl', label: 'Access Token URL', placeholder: '{{token_url}}' },
+    { key: 'authUrl', label: 'Auth URL (solo Auth Code)', placeholder: '{{auth_url}}' },
     { key: 'redirectUri', label: 'Callback URL', placeholder: 'https://oauth.pstmn.io/v1/callback' },
-    { key: 'clientId', label: 'Client ID' },
-    { key: 'clientSecret', label: 'Client Secret', type: 'password' },
+    { key: 'clientId', label: 'Client ID', placeholder: '{{client_id}}' },
+    { key: 'clientSecret', label: 'Client Secret', type: 'password', placeholder: '{{client_secret}}' },
     { key: 'scope', label: 'Scope', placeholder: 'read write' },
     { key: 'username', label: 'Username (Password grant)' },
     { key: 'password', label: 'Password (Password grant)', type: 'password' },
@@ -78,8 +80,8 @@ const AUTH_SCHEMAS = {
     { key: 'dlg', label: 'dlg' }
   ],
   awsv4: [
-    { key: 'accessKey', label: 'AccessKey' },
-    { key: 'secretKey', label: 'SecretKey', type: 'password' },
+    { key: 'accessKey', label: 'AccessKey', placeholder: '{{aws_access_key}}' },
+    { key: 'secretKey', label: 'SecretKey', type: 'password', placeholder: '{{aws_secret_key}}' },
     { key: 'region', label: 'AWS Region', placeholder: 'us-east-1' },
     { key: 'service', label: 'Service Name', placeholder: 'execute-api' },
     { key: 'sessionToken', label: 'Session Token (opcional)' }
@@ -114,6 +116,17 @@ export function initRequestUI({ onDirty } = {}) {
   const authSelect = document.getElementById('auth-type');
   const rawLangEl = document.getElementById('raw-lang');
 
+  // Inyectar contenedor de preview debajo de la barra de URL
+  const urlBar = document.querySelector('.url-bar');
+  if (urlBar && !document.getElementById('url-var-preview')) {
+    urlPreviewEl = document.createElement('div');
+    urlPreviewEl.id = 'url-var-preview';
+    urlPreviewEl.className = 'url-var-preview hidden';
+    urlBar.insertAdjacentElement('afterend', urlPreviewEl);
+  } else {
+    urlPreviewEl = document.getElementById('url-var-preview');
+  }
+
   methodEl.addEventListener('change', () => {
     const tab = getActiveTab();
     if (!tab) return;
@@ -127,6 +140,7 @@ export function initRequestUI({ onDirty } = {}) {
     if (!tab) return;
     tab.request.url = urlEl.value;
     tab.request.params = parseQueryFromUrl(urlEl.value);
+    updateUrlPreview();
     renderParamsTable();
     updateBadges();
     markDirty();
@@ -204,6 +218,12 @@ export function initRequestUI({ onDirty } = {}) {
   });
 }
 
+export function updateUrlPreview() {
+  const urlEl = document.getElementById('req-url');
+  const tab = getActiveTab();
+  updateVarHint(urlEl, urlPreviewEl, tab?.collectionId ?? null);
+}
+
 function markDirty() {
   const tab = getActiveTab();
   if (tab) tab.dirty = true;
@@ -230,6 +250,7 @@ export function renderRequestEditor() {
   applyMethodColor(methodEl, methodEl.value);
 
   document.getElementById('req-url').value = req.url || '';
+  updateUrlPreview();
   activateReqSubtab(tab.activeReqTab || 'params');
 
   renderParamsTable();
@@ -246,9 +267,13 @@ function renderParamsTable() {
   if (!tab) return;
   tab.request.params = tab.request.params || [];
   renderKvTable(document.getElementById('params-table'), tab.request.params, {
+    showVarPicker: true,
+    showPreview: true,
+    collectionId: tab.collectionId,
     onChange: () => {
       tab.request.url = buildUrlWithParams(tab.request.url || '', tab.request.params);
       document.getElementById('req-url').value = tab.request.url;
+      updateUrlPreview();
       updateBadges();
       markDirty();
     }
@@ -261,11 +286,14 @@ function renderHeadersTable() {
   tab.request.headers = tab.request.headers || [];
   renderKvTable(document.getElementById('headers-table'), tab.request.headers, {
     keyPlaceholder: 'Header (ej. Content-Type)',
+    showVarPicker: true,
+    showPreview: true,
+    collectionId: tab.collectionId,
     onChange: () => { updateBadges(); markDirty(); }
   });
 }
 
-function renderAuthSection() {
+export function renderAuthSection() {
   const tab = getActiveTab();
   if (!tab) return;
   tab.request.auth = { ...createDefaultAuth(tab.request.auth?.type || 'noauth'), ...(tab.request.auth || {}) };
@@ -276,7 +304,7 @@ function renderAuthSection() {
   }, tab.collectionId);
 }
 
-/** Reutilizable tanto en la pestaña Auth como en el modal de Colección/Carpeta */
+/** Reutilizable tanto en la pestaña Auth como en el modal de Colección/Subgrupo */
 export function renderAuthForm(container, authObj, onChange, collectionId = null) {
   container.innerHTML = '';
   const type = authObj.type || 'noauth';
@@ -286,7 +314,7 @@ export function renderAuthForm(container, authObj, onChange, collectionId = null
     return;
   }
   if (type === 'inherit') {
-    container.innerHTML = '<div class="auth-note">Heredará automáticamente la autenticación definida en su carpeta o colección padre.</div>';
+    container.innerHTML = '<div class="auth-note">Heredará automáticamente la autenticación definida en su subgrupo o colección padre.</div>';
     return;
   }
 
@@ -300,9 +328,8 @@ export function renderAuthForm(container, authObj, onChange, collectionId = null
     const label = document.createElement('label');
     label.textContent = field.label;
 
-    let input;
     if (field.type === 'select') {
-      input = document.createElement('select');
+      const input = document.createElement('select');
       input.className = 'input-select';
       field.options.forEach((opt) => {
         const o = document.createElement('option');
@@ -312,33 +339,81 @@ export function renderAuthForm(container, authObj, onChange, collectionId = null
       });
       input.value = cfg[field.key] ?? field.options[0];
       input.addEventListener('change', () => { cfg[field.key] = input.value; onChange(); });
-    } else if (field.type === 'checkbox') {
-      input = document.createElement('input');
+      row.append(label, input);
+      container.appendChild(row);
+      return;
+    }
+
+    if (field.type === 'checkbox') {
+      const input = document.createElement('input');
       input.type = 'checkbox';
       input.className = 'kv-check';
       input.checked = Boolean(cfg[field.key]);
       input.addEventListener('change', () => { cfg[field.key] = input.checked; onChange(); });
-    } else if (field.type === 'textarea') {
+      row.append(label, input);
+      container.appendChild(row);
+      return;
+    }
+
+    const col = document.createElement('div');
+    col.className = 'auth-field-col';
+    const wrap = document.createElement('div');
+    wrap.className = 'auth-input-wrap';
+    const hint = document.createElement('div');
+    hint.className = 'hidden';
+
+    let input;
+    if (field.type === 'textarea') {
       input = document.createElement('textarea');
       input.className = 'code-area';
       input.style.minHeight = '72px';
-      input.placeholder = field.placeholder || '';
-      input.value = cfg[field.key] ?? '';
-      input.addEventListener('input', () => { cfg[field.key] = input.value; onChange(); });
     } else {
       input = document.createElement('input');
-      input.type = field.type || 'text';
+      const val = cfg[field.key] ?? '';
+      const usesVar = /\{\{[^}]+\}\}/.test(String(val));
+      input.type = field.type === 'password' && !usesVar ? 'password' : 'text';
+      if (field.type === 'password') input.dataset.secret = '1';
       input.className = 'input-text';
-      input.placeholder = field.placeholder || '';
-      input.value = cfg[field.key] ?? '';
-      input.addEventListener('input', () => { cfg[field.key] = input.value; onChange(); });
     }
 
-    row.append(label, input);
+    input.placeholder = field.placeholder || 'Valor o {{variable}}';
+    input.value = cfg[field.key] ?? '';
+    input.addEventListener('input', () => {
+      cfg[field.key] = input.value;
+      updateVarHint(input, hint, collectionId);
+      onChange();
+    });
+
+    wrap.appendChild(input);
+
+    if (field.type === 'password') {
+      const btnEye = document.createElement('button');
+      btnEye.type = 'button';
+      btnEye.className = 'btn btn-xs';
+      btnEye.title = 'Mostrar u ocultar valor';
+      btnEye.textContent = input.type === 'password' ? 'Ver' : 'Ocult';
+      btnEye.addEventListener('click', () => {
+        input.type = input.type === 'password' ? 'text' : 'password';
+        btnEye.textContent = input.type === 'password' ? 'Ver' : 'Ocult';
+        updateVarHint(input, hint, collectionId);
+      });
+      wrap.appendChild(btnEye);
+    }
+
+    const btnVar = document.createElement('button');
+    btnVar.type = 'button';
+    btnVar.className = 'btn btn-xs btn-var-pick';
+    btnVar.title = 'Insertar variable {{...}}';
+    btnVar.textContent = '{{}}';
+    btnVar.addEventListener('click', () => openVarPicker(btnVar, input, { collectionId }));
+    wrap.appendChild(btnVar);
+
+    updateVarHint(input, hint, collectionId);
+    col.append(wrap, hint);
+    row.append(label, col);
     container.appendChild(row);
   });
 
-  // Botones auxiliares para OAuth 2.0
   if (type === 'oauth2') {
     const actions = document.createElement('div');
     actions.className = 'auth-actions';
@@ -419,18 +494,34 @@ function renderBodySection() {
   } else if (mode === 'raw') {
     const area = document.createElement('textarea');
     area.className = 'code-area';
-    area.placeholder = '{\n  "clave": "valor"\n}';
+    area.placeholder = '{\n  "clave": "{{valor}}"\n}';
     area.value = body.raw || '';
-    area.addEventListener('input', () => { body.raw = area.value; markDirty(); });
-    container.appendChild(area);
+    const preview = document.createElement('div');
+    preview.className = 'hidden';
+
+    area.addEventListener('input', () => {
+      body.raw = area.value;
+      updateVarHint(area, preview, tab.collectionId);
+      markDirty();
+    });
+    updateVarHint(area, preview, tab.collectionId);
+    container.append(area, preview);
   } else if (mode === 'urlencoded') {
     body.urlencoded = body.urlencoded || [];
-    renderKvTable(container, body.urlencoded, { onChange: () => markDirty() });
+    renderKvTable(container, body.urlencoded, {
+      showVarPicker: true,
+      showPreview: true,
+      collectionId: tab.collectionId,
+      onChange: () => markDirty()
+    });
   } else if (mode === 'formdata') {
     body.formdata = body.formdata || [];
     renderKvTable(container, body.formdata, {
       isFormData: true,
       tabId: tab.tabId,
+      showVarPicker: true,
+      showPreview: true,
+      collectionId: tab.collectionId,
       onChange: () => markDirty()
     });
   } else if (mode === 'graphql') {
@@ -480,7 +571,15 @@ function renderBodySection() {
   }
 }
 
-export function renderKvTable(container, rows, { onChange, isFormData = false, tabId = null, keyPlaceholder = 'Key' } = {}) {
+export function renderKvTable(container, rows, {
+  onChange,
+  isFormData = false,
+  tabId = null,
+  keyPlaceholder = 'Key',
+  showVarPicker = false,
+  showPreview = false,
+  collectionId = null
+} = {}) {
   container.innerHTML = '';
   const table = document.createElement('div');
   table.className = 'kv-table';
@@ -497,10 +596,12 @@ export function renderKvTable(container, rows, { onChange, isFormData = false, t
     rows.forEach((item, idx) => {
       const row = document.createElement('div');
       row.className = `kv-row ${isFormData ? 'kv-formdata' : ''}`;
+      row.style.alignItems = 'start';
 
       const chk = document.createElement('input');
       chk.type = 'checkbox';
       chk.className = 'kv-check';
+      chk.style.marginTop = '6px';
       chk.checked = item.enabled !== false;
       chk.addEventListener('change', () => { item.enabled = chk.checked; onChange?.(); });
 
@@ -519,13 +620,13 @@ export function renderKvTable(container, rows, { onChange, isFormData = false, t
         typeSel.addEventListener('change', () => { item.type = typeSel.value; drawRows(); onChange?.(); });
       }
 
-      let valEl;
+      let valNode;
       if (isFormData && item.type === 'file') {
-        valEl = document.createElement('input');
-        valEl.type = 'file';
-        valEl.className = 'input-text';
-        valEl.addEventListener('change', () => {
-          const file = valEl.files?.[0];
+        valNode = document.createElement('input');
+        valNode.type = 'file';
+        valNode.className = 'input-text';
+        valNode.addEventListener('change', () => {
+          const file = valNode.files?.[0];
           if (!file || !tabId) return;
           const entry = runtimeFiles.get(tabId) || { formdata: {} };
           entry.formdata[idx] = file;
@@ -534,11 +635,37 @@ export function renderKvTable(container, rows, { onChange, isFormData = false, t
           onChange?.();
         });
       } else {
-        valEl = document.createElement('input');
-        valEl.className = 'input-text';
-        valEl.placeholder = 'Value';
-        valEl.value = item.value ?? '';
-        valEl.addEventListener('input', () => { item.value = valEl.value; onChange?.(); });
+        const col = document.createElement('div');
+        col.className = 'auth-field-col';
+        const wrap = document.createElement('div');
+        wrap.className = 'auth-input-wrap';
+        const hint = document.createElement('div');
+        hint.className = 'hidden';
+
+        const valIn = document.createElement('input');
+        valIn.className = 'input-text';
+        valIn.placeholder = 'Value o {{var}}';
+        valIn.value = item.value ?? '';
+        valIn.addEventListener('input', () => {
+          item.value = valIn.value;
+          if (showPreview) updateVarHint(valIn, hint, collectionId);
+          onChange?.();
+        });
+
+        wrap.appendChild(valIn);
+        if (showVarPicker) {
+          const btnV = document.createElement('button');
+          btnV.type = 'button';
+          btnV.className = 'btn btn-xs btn-var-pick';
+          btnV.textContent = '{{}}';
+          btnV.title = 'Insertar variable';
+          btnV.addEventListener('click', () => openVarPicker(btnV, valIn, { collectionId }));
+          wrap.appendChild(btnV);
+        }
+
+        if (showPreview) updateVarHint(valIn, hint, collectionId);
+        col.append(wrap, hint);
+        valNode = col;
       }
 
       const descIn = document.createElement('input');
@@ -554,7 +681,7 @@ export function renderKvTable(container, rows, { onChange, isFormData = false, t
 
       row.append(chk, keyIn);
       if (typeSel) row.append(typeSel);
-      row.append(valEl, descIn, delBtn);
+      row.append(valNode, descIn, delBtn);
       table.appendChild(row);
     });
 

@@ -1,9 +1,9 @@
 /**
- * MatrixPost — Visor de Respuestas HTTP
+ * MatrixPost — Visor de Respuestas HTTP (con menú contextual)
  * Autor: Ortega Avila, Miguel Angel
  */
 
-import { getActiveTab, saveState } from './state.js';
+import { getActiveTab, saveState, upsertVariable } from './state.js';
 import {
   escapeHtml,
   highlightJson,
@@ -13,6 +13,7 @@ import {
   downloadFile,
   showToast
 } from './utils.js';
+import { showContextMenu } from './ui-context-menu.js';
 
 export function initResponseUI() {
   document.querySelectorAll('#res-subtabs .pane-tab').forEach((btn) => {
@@ -25,24 +26,78 @@ export function initResponseUI() {
     });
   });
 
-  document.getElementById('btn-copy-res').addEventListener('click', async () => {
-    const res = getActiveTab()?.response;
-    if (!res || res.error) return showToast('No hay respuesta para copiar', 'warn');
-    const text = res.json ? JSON.stringify(res.json, null, 2) : (res.text || '');
-    await copyToClipboard(text);
-  });
+  document.getElementById('btn-copy-res').addEventListener('click', copyFullResponse);
+  document.getElementById('btn-download-res').addEventListener('click', downloadFullResponse);
 
-  document.getElementById('btn-download-res').addEventListener('click', () => {
+  // Clic secundario en el panel de respuesta
+  document.getElementById('res-content').addEventListener('contextmenu', (e) => {
     const tab = getActiveTab();
     const res = tab?.response;
-    if (!res || res.error) return showToast('No hay respuesta para descargar', 'warn');
-    const isJson = Boolean(res.json) || (res.contentType || '').includes('json');
-    const ext = isJson ? 'json' : (res.contentType || '').includes('xml') ? 'xml' : (res.contentType || '').includes('html') ? 'html' : 'txt';
-    const content = res.json ? JSON.stringify(res.json, null, 2) : (res.text || '');
-    const safeName = (tab.request.name || 'response').replace(/[^\w-]+/g, '_');
-    downloadFile(`${safeName}.${ext}`, content, res.contentType || 'text/plain');
-    showToast(`Descargado ${safeName}.${ext}`);
+    if (!res || res.error) return;
+
+    const selectedText = window.getSelection()?.toString().trim() || '';
+    const items = [];
+
+    if (selectedText) {
+      items.push(
+        { label: 'Copiar selección', onClick: () => copyToClipboard(selectedText) },
+        {
+          label: 'Guardar selección como variable {{...}}',
+          onClick: () => {
+            const name = prompt('Nombre de la variable (sin llaves):', 'access_token');
+            if (!name || !name.trim()) return;
+            const clean = selectedText.replace(/^["']|["']$/g, '');
+            upsertVariable(name.trim(), clean);
+            showToast(`Variable {{${name.trim()}}} guardada`);
+          }
+        },
+        { separator: true }
+      );
+    }
+
+    items.push(
+      { label: 'Copiar respuesta completa', onClick: copyFullResponse },
+      { label: 'Descargar respuesta', onClick: downloadFullResponse },
+      { separator: true },
+      {
+        label: tab.activeResTab === 'raw' ? 'Ver en modo Pretty' : 'Ver en modo Raw',
+        onClick: () => {
+          tab.activeResTab = tab.activeResTab === 'raw' ? 'pretty' : 'raw';
+          saveState();
+          renderResponse();
+        }
+      },
+      {
+        label: 'Ver Headers de respuesta',
+        onClick: () => {
+          tab.activeResTab = 'headers';
+          saveState();
+          renderResponse();
+        }
+      }
+    );
+
+    showContextMenu(e, items);
   });
+}
+
+async function copyFullResponse() {
+  const res = getActiveTab()?.response;
+  if (!res || res.error) return showToast('No hay respuesta para copiar', 'warn');
+  const text = res.json ? JSON.stringify(res.json, null, 2) : (res.text || '');
+  await copyToClipboard(text);
+}
+
+function downloadFullResponse() {
+  const tab = getActiveTab();
+  const res = tab?.response;
+  if (!res || res.error) return showToast('No hay respuesta para descargar', 'warn');
+  const isJson = Boolean(res.json) || (res.contentType || '').includes('json');
+  const ext = isJson ? 'json' : (res.contentType || '').includes('xml') ? 'xml' : (res.contentType || '').includes('html') ? 'html' : 'txt';
+  const content = res.json ? JSON.stringify(res.json, null, 2) : (res.text || '');
+  const safeName = (tab.request.name || 'response').replace(/[^\w-]+/g, '_');
+  downloadFile(`${safeName}.${ext}`, content, res.contentType || 'text/plain');
+  showToast(`Descargado ${safeName}.${ext}`);
 }
 
 export function renderResponseLoading() {
@@ -114,20 +169,15 @@ export function renderResponse() {
 
   content.innerHTML = '';
 
-  if (activeSub === 'pretty') {
-    renderPretty(content, res);
-  } else if (activeSub === 'raw') {
+  if (activeSub === 'pretty') renderPretty(content, res);
+  else if (activeSub === 'raw') {
     const pre = document.createElement('pre');
     pre.className = 'res-pre';
     pre.textContent = res.text || '';
     content.appendChild(pre);
-  } else if (activeSub === 'preview') {
-    renderPreview(content, res);
-  } else if (activeSub === 'headers') {
-    renderHeadersTable(content, headerEntries);
-  } else if (activeSub === 'tests') {
-    renderTestsAndExtractions(content, tests, res.extracted || []);
-  }
+  } else if (activeSub === 'preview') renderPreview(content, res);
+  else if (activeSub === 'headers') renderHeadersTable(content, headerEntries);
+  else if (activeSub === 'tests') renderTestsAndExtractions(content, tests, res.extracted || []);
 }
 
 function renderPretty(container, res) {
