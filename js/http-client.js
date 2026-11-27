@@ -16,7 +16,22 @@ export function cancelActiveRequest() {
   }
 }
 
-/** Prepara URL final, headers, body y auth interpolados (útil también para snippets) */
+function normalizeUrlScheme(rawUrl) {
+  if (/^https?:\/\//i.test(rawUrl)) return rawUrl;
+  const isLocal = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\])/i.test(rawUrl);
+  return `${isLocal ? 'http' : 'https'}://${rawUrl}`;
+}
+
+async function syncProtectedHeaders(headers) {
+  if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return;
+  try {
+    await chrome.runtime.sendMessage({ type: 'SYNC_NET_HEADERS', headers });
+  } catch {
+    /* continuar con fetch estándar */
+  }
+}
+
+/** Prepara URL final, headers, body y auth interpolados */
 export async function buildPreparedRequest(tab) {
   const req = tab.request;
   const vars = getVariablesMap(tab.collectionId);
@@ -30,7 +45,13 @@ export async function buildPreparedRequest(tab) {
   }));
   let rawUrl = interpolate(req.url || '', vars).trim();
   if (!rawUrl) throw new Error('Ingresa una URL válida antes de enviar.');
-  if (!/^https?:\/\//i.test(rawUrl)) rawUrl = `https://${rawUrl}`;
+
+  const unresolved = rawUrl.match(/\{\{[^}]+\}\}/g);
+  if (unresolved) {
+    throw new Error(`Variables sin definir en la URL: ${unresolved.join(', ')}. Selecciona o configura un entorno.`);
+  }
+
+  rawUrl = normalizeUrlScheme(rawUrl);
   let url = interpolatedParams.length ? buildUrlWithParams(rawUrl, interpolatedParams) : rawUrl;
 
   // 2. Headers habilitados
@@ -118,12 +139,14 @@ export async function executeRequest(tab) {
   activeController = new AbortController();
 
   const prepared = await buildPreparedRequest(tab);
-  const start = performance.now();
+  await syncProtectedHeaders(prepared.headers);
 
+  const start = performance.now();
   const doFetch = (extraHeaders = {}) => fetch(prepared.url, {
     method: prepared.method,
     headers: { ...prepared.headers, ...extraHeaders },
     body: prepared.body,
+    credentials: 'omit',
     signal: activeController.signal
   });
 
@@ -146,6 +169,13 @@ export async function executeRequest(tab) {
         res = await doFetch({ Authorization: digestHeader });
       }
     }
+  } catch (err) {
+    if (err?.name === 'AbortError') throw err;
+    const isHttps = prepared.url.startsWith('https://');
+    const hint = isHttps
+      ? ' Posibles causas: certificado SSL autofirmado (abre el dominio en otra pestaña y acepta el certificado), TLS/VPN bloqueado o servicio caído. Revisa F12 → Network para ver el código net::ERR_*.'
+      : ' Posibles causas: servidor apagado, puerto incorrecto o bloqueo de red/VPN. Revisa F12 → Network para ver el código net::ERR_*.';
+    throw new Error(`${err.message || 'Failed to fetch'} [${prepared.method} ${prepared.url}].${hint}`);
   } finally {
     activeController = null;
   }

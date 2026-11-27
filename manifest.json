@@ -6,7 +6,8 @@
   "description": "Cliente REST estilo Postman con estética Matrix, colecciones, entornos, OAuth2 e importación/exportación Postman JSON v2.1.",
   "permissions": [
     "storage",
-    "unlimitedStorage"
+    "unlimitedStorage",
+    "declarativeNetRequestWithHostAccess"
   ],
   "host_permissions": [
     "<all_urls>"
